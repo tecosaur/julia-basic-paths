@@ -29,6 +29,11 @@ isabsolute(path::AbstractPath{T}) -> Bool
 """
 abstract type AbstractPath{S, H <: AbstractHandle} <: AbstractResolvable{H} end
 
+struct RelativePath{H <: AbstractHandle, P <: AbstractPath{<:Any, H}} <: AbstractResolvable{H}
+    parent::H
+    path::P
+end
+
 """
     root(path::AbstractPath{T}) -> Union{AbstractPath{T}, Nothing}
 

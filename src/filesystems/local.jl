@@ -28,13 +28,6 @@ end
 
 filesystem(::LocalFileHandle) = LocalFilesystem()
 
-"""
-    SystemPath <: PlatformPath
-
-An abstract type for paths that are native to the current operating system.
-"""
-abstract type SystemPath <: PlatformPath{LocalFileHandle} end
-
 const PureLocalFilepath = @static if Sys.iswindows()
     WindowsPath
 else
@@ -48,7 +41,7 @@ Filesystem path referring to a location on the local filesystem.
 
 This type supports pure path manipulation independently of filesystem state.
 """
-struct LocalFilepath <: SystemPath
+struct LocalFilepath <: PlatformPath{LocalFileHandle}
     path::PureLocalFilepath
 end
 
@@ -70,22 +63,23 @@ function Base.show(io::IO, path::LocalFilepath)
     print(io, '"')
 end
 
-struct DirEntry <: SystemPath
-    parent::LocalFileHandle
-    name::String
+const LocalRelpath = RelativePath{LocalFileHandle, LocalFilepath}
+
+struct DirEntry <: AbstractResolvable{LocalFileHandle}
+    rel::LocalRelpath
     type::UInt8
 end
 
-root(de::DirEntry) = root(de.parent)
-isabsolute(de::DirEntry) = isabsolute(de.parent)
-Base.parent(de::DirEntry) = convert(LocalFilepath, de.parent)
-Base.basename(de::DirEntry) = SubString(de.name)
-Base.length(de::DirEntry) = length(parent(de)) + 1
-function Base.convert(::Type{LocalFilepath}, de::DirEntry)
-    namep = PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(de.name, 0, 0))
-    joinpath(parent(de), namep)
-end
-genericpath(de::DirEntry) = convert(LocalFilepath, de)
+# root(de::DirEntry) = root(de.parent)
+# isabsolute(de::DirEntry) = isabsolute(de.parent)
+# Base.parent(de::DirEntry) = convert(LocalFilepath, de.parent)
+# Base.basename(de::DirEntry) = SubString(de.name)
+# Base.length(de::DirEntry) = length(parent(de)) + 1
+# function Base.convert(::Type{LocalFilepath}, de::DirEntry)
+#     namep = PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(de.name, 0, 0))
+#     joinpath(parent(de), namep)
+# end
+# genericpath(de::DirEntry) = convert(LocalFilepath, de)
 
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()
