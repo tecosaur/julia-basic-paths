@@ -26,6 +26,8 @@ mutable struct LocalFileHandle <: AbstractFileHandle{LocalFilesystem, LocalFileH
     open::Bool
 end
 
+Base.isopen(h::LocalFileHandle) = h.open
+
 filesystem(::LocalFileHandle) = LocalFilesystem()
 
 const PureLocalFilepath = @static if Sys.iswindows()

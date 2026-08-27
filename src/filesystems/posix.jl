@@ -24,8 +24,6 @@ end
 
 handle(de::DirEntry, flags::Integer = O_PATH) = handle(de.rel, flags)
 
-Base.isopen(h::LocalFileHandle) = h.open
-
 function checkopen(hdl::LocalFileHandle)
     if !isopen(hdl)
         throw(ArgumentError("File handle is not open"))
