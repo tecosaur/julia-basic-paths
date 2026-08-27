@@ -56,6 +56,8 @@ function Base.parse(::Type{LocalFilepath}, str::AbstractString)
     LocalFilepath(parse(PureLocalFilepath, str))
 end
 
+Base.convert(P::Type{<:PlatformPath}, path::LocalFilepath) = convert(P, path.path)
+
 function Base.show(io::IO, path::LocalFilepath)
     print(io, "p\"")
     for (i, segment) in enumerate(path)
