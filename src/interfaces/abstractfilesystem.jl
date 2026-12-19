@@ -87,8 +87,9 @@ mkdir(base, path; mode)
 rm(base, path; recursive)
 ```
 
-From these comes `write`. This is as much as many stores allow: files written
-and removed whole.
+From these come `write` and `cp`. This is as much as many stores allow: files
+written and removed whole. A filesystem with a cheaper way to copy a file within
+itself than through `open` also implements [`copyfile`](@ref).
 
 ### Modifying
 
@@ -97,6 +98,8 @@ open(base, path; write, append) :: IO # within an existing file
 rename(base, path, tobase, topath)
 touch(base, path)
 ```
+
+From `rename` comes `mv`, which copies and then removes where it cannot rename.
 
 ### Links
 
@@ -177,6 +180,27 @@ for f in (:mkdir, :touch, :rm)
 end
 
 Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("rename", base, path)
+
+"""
+    copyfile(base, path, tobase, topath)
+
+Copy the content of the file at `path` from `base` to `topath` from `tobase`,
+creating that file or replacing its content. A symbolic link at either end is
+followed.
+
+The two ends may lie in different filesystems. A filesystem implements this for
+both ends within itself when it has a cheaper way to copy than through `open`,
+which is the default.
+
+!!! note
+     Part of the [`AbstractFilesystem`](@ref) interface.
+"""
+function copyfile(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath)
+    open(base, path) do from
+        open(to -> write(to, from), tobase, topath; write = true, create = true, truncate = true)
+    end
+    nothing
+end
 
 # Links
 

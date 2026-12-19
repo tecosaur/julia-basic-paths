@@ -666,6 +666,74 @@ end
     end
 end
 
+@testset "copying and moving" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    function exercise(root, elsewhere)
+        at(parts...) = joinpath(root, P(joinpath(parts...)))
+        away(parts...) = joinpath(elsewhere, P(joinpath(parts...)))
+        mkdir(at("d")); write(at("d", "f.txt"), "one")
+        mkdir(at("d", "inner")); write(at("d", "inner", "deep.txt"), "x")
+        symlink("f.txt", at("d", "link")); symlink("nowhere", at("d", "dangling"))
+        @test cp(at("d"), at("copy")) == at("copy")
+        @test read(at("copy", "f.txt"), String) == "one" && read(at("copy", "inner", "deep.txt"), String) == "x"
+        @test readlink(at("copy", "link")) == "f.txt" && readlink(at("copy", "dangling")) == "nowhere"
+        write(at("copy", "f.txt"), "changed")
+        @test read(at("d", "f.txt"), String) == "one"
+        @test_throws ArgumentError cp(at("d"), at("copy"))
+        @test_throws ArgumentError cp(at("d", "f.txt"), at("d", "link"))
+        @test_throws ArgumentError cp(at("d"), at("d"); force = true)
+        @test_throws ArgumentError cp(at("d", "f.txt"), at("d", "link"); force = true, follow_symlinks = true)
+        @test read(at("d", "f.txt"), String) == "one"
+        @test errno(() -> cp(at("missing"), at("x"))) == Libc.ENOENT
+        @test errno(() -> cp(at("d", "dangling"), at("x"); follow_symlinks = true)) == Libc.ENOENT
+        cp(at("d", "f.txt"), at("copy"); force = true)
+        @test isfile(at("copy")) && read(at("copy"), String) == "one"
+        cp(at("d", "link"), at("copy"); force = true)
+        @test islink(at("copy"))
+        rm(at("d", "dangling"))
+        cp(at("d"), at("followed"); follow_symlinks = true)
+        @test !islink(at("followed", "link")) && read(at("followed", "link"), String) == "one"
+        dir = handle(at("d"))
+        cp(Paths.RelativePath(dir, P("inner")), Paths.RelativePath(dir, P("inner2")))
+        close(dir)
+        @test read(at("d", "inner2", "deep.txt"), String) == "x"
+        @test mv(at("followed"), at("moved")) == at("moved")
+        @test !ispath(at("followed")) && read(at("moved", "inner", "deep.txt"), String) == "x"
+        @test_throws ArgumentError mv(at("moved"), at("copy"))
+        mv(at("moved"), at("copy"); force = true)
+        @test !ispath(at("moved")) && read(at("copy", "f.txt"), String) == "one"
+        @test errno(() -> mv(at("missing"), at("x"))) == Libc.ENOENT
+        @test cp(at("d"), away("across")) == away("across")
+        @test read(away("across", "inner", "deep.txt"), String) == "x" && readlink(away("across", "link")) == "f.txt"
+        @test mv(at("copy"), away("taken")) == away("taken")
+        @test !ispath(at("copy")) && read(away("taken", "link"), String) == "one"
+        @test_throws ArgumentError mv(at("d"), away("taken"))
+        mv(at("d"), away("taken"); force = true)
+        @test !ispath(at("d")) && read(away("taken", "inner2", "deep.txt"), String) == "x"
+    end
+    memroot() = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    exercise(memroot(), memroot())
+    Sys.islinux() && mktempdir() do d
+        root = parse(Paths.LocalFilepath, d)
+        mkdir(p"$root/here"); mkdir(p"$root/there"); mkdir(p"$root/from"); mkdir(p"$root/to")
+        exercise(p"$root/here", p"$root/there")
+        exercise(p"$root/from", memroot())
+        exercise(memroot(), p"$root/to")
+        write(p"$root/script", "#!/bin/sh"); chmod(joinpath(d, "script"), 0o755)
+        cp(p"$root/script", p"$root/script2")
+        @test isexecutable(p"$root/script2") && read(p"$root/script2", String) == "#!/bin/sh"
+        big = rand(UInt8, 3_000_000)
+        write(p"$root/big", big); cp(p"$root/big", p"$root/big2")
+        @test read(p"$root/big2") == big
+    end
+    fs = KeyValueFilesystem(Dict("readme.md" => "hello", "src/a.jl" => "1 + 1", "src/deep/b.jl" => "2"))
+    mem = memroot()
+    cp(Paths.FilePath(fs, P("/src")), p"$mem/src")
+    @test read(p"$mem/src/a.jl", String) == "1 + 1" && read(p"$mem/src/deep/b.jl", String) == "2"
+    @test errno(() -> mv(Paths.FilePath(fs, P("/readme.md")), p"$mem/readme.md")) == Libc.EOPNOTSUPP
+    @test read(p"$mem/readme.md", String) == "hello"
+end
+
 if Sys.iswindows()
 
 @testset "Paths.jl windows filesystem backend" begin

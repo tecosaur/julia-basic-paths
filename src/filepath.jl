@@ -108,6 +108,59 @@ end
 Base.rename(src::LocatedPath, dst::LocatedPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
 Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
+# Copying and moving
+
+function Base.cp(src::LocatedPath, dst::LocatedPath; force::Bool = false, follow_symlinks::Bool = false)
+    vacate("copy", src, dst, force)
+    copytree(base(src), src.path, base(dst), dst.path, follow_symlinks)
+    dst
+end
+
+function Base.mv(src::LocatedPath, dst::LocatedPath; force::Bool = false)
+    vacate("move", src, dst, force)
+    try
+        Base.rename(src, dst)
+    catch err
+        err isa SystemError && err.errnum in (Libc.EXDEV, Libc.EOPNOTSUPP) || rethrow()
+        copytree(base(src), src.path, base(dst), dst.path, false)
+        rm(src; recursive = true)
+    end
+    dst
+end
+
+# As in Base, a destination that exists is only replaced when forced, and never by itself
+function vacate(operation::String, src::LocatedPath, dst::LocatedPath, force::Bool)
+    isnothing(trystat(lstat, dst)) && return
+    force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
+    from, to = trystat(stat, src), trystat(stat, dst)
+    same = !isnothing(from) && !isnothing(to) && filesystem(base(src)) === filesystem(base(dst)) &&
+        !iszero(from.inode) && Base.samefile(from, to) # without inodes, every file reports zero
+    same && throw(ArgumentError("Cannot $operation $src onto itself."))
+    rm(dst; recursive = true)
+end
+
+function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool)
+    st = if follow_symlinks stat(base, path) else lstat(base, path) end
+    if islink(st)
+        symlink(readlink(base, path), tobase, topath)
+    elseif isdir(st)
+        mkdir(tobase, topath)
+        dir, todir = handle(base, path), handle(tobase, topath)
+        try
+            for entry in children(dir)
+                name = String(basename(entry))
+                copytree(dir, typeof(path)(name), todir, typeof(topath)(name), follow_symlinks)
+            end
+        finally
+            close(dir)
+            close(todir)
+        end
+    else
+        copyfile(base, path, tobase, topath)
+    end
+    nothing
+end
+
 # Links
 
 Base.lstat(path::LocatedPath) = lstat(base(path), path.path)
@@ -164,9 +217,9 @@ Base.symlink(target::AbstractString, hdl::PathHandle{F, P}, path::P) where {F, P
 located(fs::AbstractFilesystem, path::AbstractPath) = fs, path
 located(hdl::PathHandle, path::AbstractPath) = hdl.fs, joinpath(hdl.path, path)
 
-for f in (:rename, :hardlink)
-    @eval Base.$f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath) =
-        Base.$f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...)
-    @eval Base.$f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath) =
-        Base.$f(fs, path, hdl.fs, joinpath(hdl.path, topath))
+for f in (:(Base.rename), :(Base.hardlink), :copyfile)
+    @eval $f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath) =
+        $f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...)
+    @eval $f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath) =
+        $f(fs, path, hdl.fs, joinpath(hdl.path, topath))
 end

@@ -310,6 +310,7 @@ end
 
 Base.read(io::MemoryFileIO, ::Type{UInt8}) = (byte = Ref{UInt8}(); unsafe_read(io, byte, 1); byte[])
 Base.write(io::MemoryFileIO, byte::UInt8) = write(io, Ref(byte))
+Base.readavailable(io::MemoryFileIO) = read(io)
 
 function Base.readbytes!(io::MemoryFileIO, bytes::Vector{UInt8}, nb::Integer = length(bytes))
     @lock io.fs.lock begin

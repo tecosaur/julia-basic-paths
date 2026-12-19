@@ -91,9 +91,9 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     io
 end
 
-function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, kwargs...)
+function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
     flags = openflags(; kwargs...) | JL_O_CLOEXEC
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint, 0o666::Cint)::RawFD
+    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint, mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
@@ -386,6 +386,20 @@ end
 
 Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
     checked("rename", path, @ccall renameat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8})::Cint)
+
+function copyfile(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath)
+    open(base, path) do from
+        open(tobase, topath; write = true, create = true, truncate = true, mode = filemode(stat(from))) do to
+            copied = 1
+            while copied > 0
+                copied = @ccall copy_file_range(fd(from)::Cint, C_NULL::Ptr{Cvoid}, fd(to)::Cint, C_NULL::Ptr{Cvoid},
+                                                typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
+            end
+            copied < 0 && write(to, from) # not possible in the kernel for these files: copy what remains by hand
+        end
+    end
+    nothing
+end
 
 # Links
 
