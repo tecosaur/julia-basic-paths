@@ -1076,6 +1076,39 @@ end
     end
 end
 
+@testset "a layer that leaves out what is ignored" begin
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    for dir in ("build", "src", "src/build", "src/gen", "docs", "docs/out", "logs")
+        mkdir(joinpath(mem, P(dir)))
+    end
+    for file in ("a.jl", "a.o", "notes.txt", "build/x", "src/b.jl", "src/b.o", "src/keep.o", "src/build/y", "src/gen/z.jl", "src/gen/special.jl",
+                 "docs/index.md", "docs/out/page.html", "docs/draft.md", "logs/today.log", "logs/keep.log")
+        write(joinpath(mem, P(file)), "x")
+    end
+    write(p"$mem/.gitignore", "# objects and builds\n*.o\nbuild/\n/notes.txt\nlogs/*.log\n!logs/keep.log\n\n")
+    write(p"$mem/src/.gitignore", "!keep.o\ngen/**/z.jl\n/gen/z.jl\n")
+    write(p"$mem/docs/.gitignore", "out\ndraft.??\n")
+    fs = Paths.FilteredFilesystem(Paths.filesystem(mem))
+    F(s) = Paths.FilePath(fs, P(s))
+    names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
+    @test names(F("/")) == [".gitignore", "a.jl", "docs", "logs", "src"]
+    @test names(F("/src")) == [".gitignore", "b.jl", "gen", "keep.o"] && names(F("/src/gen")) == ["special.jl"]
+    @test names(F("/docs")) == [".gitignore", "index.md"] && names(F("/logs")) == ["keep.log"]
+    @test read(F("/a.o"), String) == "x" && isdir(F("/build")) && names(F("/build")) == ["x"]
+    src = handle(F("/src"))
+    @test names(src) == names(F("/src")) && names(Paths.RelativePath(src, P("gen"))) == ["special.jl"] && names(Paths.RelativePath(src, P("../docs"))) == [".gitignore", "index.md"]
+    @test only(names(entry) for entry in Paths.children(F("/")) if basename(entry) == "src") == names(F("/src"))
+    leaves = sort(mapreducepath(_ -> String[], entry -> [String(basename(entry))], vcat, F("/")))
+    @test leaves == [".gitignore", ".gitignore", ".gitignore", "a.jl", "b.jl", "index.md", "keep.log", "keep.o", "special.jl"]
+    out = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    cp(F("/"), p"$out/clean")
+    @test mapreducepath(_ -> 1, +, p"$out/clean") == 14 && !ispath(p"$out/clean/build") && isfile(p"$out/clean/src/keep.o") && !ispath(p"$out/clean/src/b.o")
+    write(F("/src/new.o"), "x"); Base.rename(F("/src/new.o"), F("/docs/moved.o"))
+    @test isfile(p"$mem/docs/moved.o") && "moved.o" ∉ names(F("/docs"))
+    other = Paths.FilteredFilesystem(Paths.filesystem(mem); ignorefile = ".ignore")
+    @test "a.o" in names(Paths.FilePath(other, P("/"))) && "build" in names(Paths.FilePath(other, P("/")))
+end
+
 struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.LayerFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
     fs::F
     PlainRemovals(fs::F) where {H <: Paths.AbstractFileHandle, F <: Paths.AbstractFilesystem{H}} = new{F, H}(fs)
