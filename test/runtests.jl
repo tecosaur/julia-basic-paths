@@ -438,6 +438,57 @@ end
     @test sprint(show, fs) == "MemoryFilesystem(2 dirs, 3 files, 4 symlinks)"
 end
 
+@testset "in-memory files are shared, live state" begin
+    fs = Paths.MemoryFilesystem()
+    M(s) = Paths.MemoryFilepath(fs, s)
+    errno(f) = try f(); 0 catch e; e.errnum end
+    mkdir(M("/d")); write(M("/d/f"), "1"); hardlink(M("/d/f"), M("/d/g"))
+    a, b = open(M("/d/f"); append = true), open(M("/d/g"); append = true)
+    write(a, "X"); write(b, "Y")
+    @test read(M("/d/f"), String) == "1XY"
+    reader = open(M("/d/f"))
+    @test read(reader, String) == "1XY" && eof(reader)
+    write(a, 'Z')
+    @test !eof(reader) && bytesavailable(reader) == 1 && read(reader, UInt8) == UInt8('Z')
+    @test_throws EOFError read(reader, UInt8)
+    @test_throws ArgumentError write(reader, "x")
+    @test_throws ArgumentError read(a, UInt8)
+    foreach(close, (a, b, reader))
+    @test !isopen(a) && !iswritable(a) && !isreadable(reader)
+    @test_throws ArgumentError write(a, "x")
+    io = open(M("/d/f"); read = true, write = true)
+    @test position(seekend(io)) == 4 && position(seek(io, 99)) == 4
+    seek(io, 1); write(io, "__"); skip(io, -3)
+    @test position(io) == 0 && read(io, String) == "1__Z"
+    rm(M("/d/f")); rm(M("/d/g"))
+    write(io, "!"); seek(io, 0)
+    @test read(io, String) == "1__Z!"
+    close(io)
+    write(M("/d/t"), "a"); hardlink(M("/d/t"), M("/d/u"))
+    filetime, dirtime = mtime(M("/d/t")), mtime(M("/d"))
+    sleep(0.01)
+    write(M("/d/u"), "b")
+    @test mtime(M("/d/t")) == mtime(M("/d/u")) > filetime
+    @test mtime(M("/d")) == dirtime
+    rm(M("/d/u"))
+    @test mtime(M("/d")) > dirtime
+    hdl, entry = handle(M("/d/t")), only(Paths.children(M("/d")))
+    rm(M("/d/t"))
+    @test errno(() -> stat(hdl)) == errno(() -> read(hdl)) == errno(() -> stat(entry)) == Libc.ESTALE
+    dir = handle(M("/d"))
+    rm(M("/d"))
+    @test errno(() -> Paths.children(dir)) == Libc.ESTALE
+    mkdir(M("/d"))
+    symlink("target", M("/d/link")); symlink("link", M("/d/chain")); symlink("/d/touched", M("/d/toucher"))
+    write(M("/d/chain"), "via")
+    touch(M("/d/toucher"))
+    @test read(M("/d/target"), String) == "via" && islink(M("/d/chain")) && isfile(M("/d/touched"))
+    @test isreadable(M("/d/target")) && iswritable(M("/d/target")) && !isexecutable(M("/d/target"))
+    @test isexecutable(M("/d")) && isreadable(M("/d/link")) && !isreadable(M("/nope")) && !isreadable(M("/d/target/beneath"))
+    @test isreadable(handle(M("/d/target"))) && !isexecutable(handle(M("/d/target")))
+    @test all(isreadable, Paths.children(M("/d"))) && !any(isexecutable, Paths.children(M("/d")))
+end
+
 typegroup
     struct StubFilesystem <: Paths.AbstractFilesystem{StubHandle}
         readonly::Bool

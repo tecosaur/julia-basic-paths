@@ -10,9 +10,9 @@ typegroup
     An in-memory filesystem with POSIX semantics: directories, regular files
     (which may be hard-linked, sharing an inode) and symbolic links, rooted at `/`.
 
-    Every node (directory entry) is numbered; a regular file's content is held by
-    an inode numbered from the same counter, so the inode of a file is the node
-    that first created it. All operations take the filesystem's lock.
+    Every node (directory entry) is numbered, and is its own inode unless it is a
+    regular file, whose inode is the node that first created it. Content, mode and
+    times belong to the inode. All operations take the filesystem's lock.
 
     Filesystem errors are raised as `SystemError`s carrying the POSIX `errno` the
     operation would produce on a local filesystem.
@@ -140,6 +140,14 @@ function existing(node::Union{UInt, Nothing})
     node
 end
 
+# A handle or entry outlives its node when that is removed
+function live(fs::MemoryFilesystem, node::UInt)
+    haskey(fs.names, node) || throw(SystemError("lookup", Libc.ESTALE))
+    node
+end
+
+inode(fs::MemoryFilesystem, node::UInt) = get(fs.files, node, node)
+
 resolve(fs::MemoryFilesystem, node::UInt) = @lock fs.lock existing(follow(fs, node))
 
 # The filesystem and the node within it that `path` is looked up from
@@ -197,7 +205,7 @@ end
 
 function entries(fs::MemoryFilesystem, node::UInt, dir::MemoryFilepath)
     @lock fs.lock begin
-        haskey(fs.dirs, node) || return
+        haskey(fs.dirs, live(fs, node)) || return
         map(child -> MemoryDirEntry(child, dir), fs.dirs[node])
     end
 end
@@ -211,7 +219,7 @@ children(entry::MemoryDirEntry) = entries(filesystem(entry), resolve(filesystem(
 
 function statnode(fs::MemoryFilesystem, node::UInt, desc::String)
     @lock fs.lock begin
-        ino = get(fs.files, node, node)
+        ino = inode(fs, live(fs, node))
         size = if haskey(fs.files, node)
             length(fs.inodes[ino])
         elseif haskey(fs.dirs, node)
@@ -220,8 +228,8 @@ function statnode(fs::MemoryFilesystem, node::UInt, desc::String)
             ncodeunits(String(fs.symlinks[node]))
         end
         nlink = if haskey(fs.files, node) count(==(ino), values(fs.files)) else 1 end
-        Base.Filesystem.StatStruct(desc, UInt(1), ino, UInt(fs.modes[node]), nlink, UInt(0), UInt(0), UInt(0),
-                                   Int64(size), Int64(512), Int64(cld(size, 512)), fs.mtimes[node], fs.ctimes[node], Int32(0))
+        Base.Filesystem.StatStruct(desc, UInt(1), ino, UInt(fs.modes[ino]), nlink, UInt(0), UInt(0), UInt(0),
+                                   Int64(size), Int64(512), Int64(cld(size, 512)), fs.mtimes[ino], fs.ctimes[ino], Int32(0))
     end
 end
 
@@ -235,43 +243,94 @@ for f in (:isdir, :isfile, :isfifo, :ischardev, :isblockdev, :issocket, :filemod
     @eval (Base.$f)(entry::MemoryDirEntry) = ($f)(stat(entry))
 end
 
+# There are no users, so access is the owner's
+for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
+    @eval Base.$f(resource::Union{MemoryFileHandle, MemoryDirEntry}) = !iszero(uperm(stat(resource)) & $bit)
+    @eval Base.$f(base::MemoryBase, path::PosixPath) =
+        (st = trystat(stat, base, path); !isnothing(st) && !iszero(uperm(st) & $bit))
+end
+
 # File content
 
 """
     MemoryFileIO <: IO
 
-Stream over the content of a regular file of a `MemoryFilesystem`: an
-`IOBuffer` over a snapshot of the content taken on open, written back to the
-file's inode when a writable stream is closed.
+Stream over the content of a regular file of a `MemoryFilesystem`. Every stream
+of a file reads and writes the same bytes, which outlive the file's removal for
+as long as a stream holds them.
 """
-struct MemoryFileIO <: IO
-    fs::MemoryFilesystem
-    inode::UInt
-    buffer::IOBuffer
+mutable struct MemoryFileIO <: IO
+    const fs::MemoryFilesystem
+    const inode::UInt
+    const content::Vector{UInt8}
+    const readable::Bool
+    const writable::Bool
+    const append::Bool
+    position::Int
+    open::Bool
 end
 
-for f in (:eof, :bytesavailable, :position, :isreadable, :iswritable, :isopen, :seekend, :flush)
-    @eval (Base.$f)(io::MemoryFileIO) = ($f)(io.buffer)
+Base.isopen(io::MemoryFileIO) = io.open
+Base.close(io::MemoryFileIO) = (io.open = false; nothing)
+Base.isreadable(io::MemoryFileIO) = io.open && io.readable
+Base.iswritable(io::MemoryFileIO) = io.open && io.writable
+Base.flush(::MemoryFileIO) = nothing
+
+Base.filesize(io::MemoryFileIO) = @lock io.fs.lock length(io.content)
+Base.position(io::MemoryFileIO) = io.position
+Base.seek(io::MemoryFileIO, n::Integer) = (io.position = clamp(n, 0, filesize(io)); io)
+Base.seekend(io::MemoryFileIO) = seek(io, filesize(io))
+Base.skip(io::MemoryFileIO, n::Integer) = seek(io, io.position + n)
+Base.bytesavailable(io::MemoryFileIO) = max(0, filesize(io) - io.position)
+Base.eof(io::MemoryFileIO) = iszero(bytesavailable(io))
+
+function Base.unsafe_read(io::MemoryFileIO, dest::Ptr{UInt8}, n::UInt)
+    isreadable(io) || throw(ArgumentError("read failed, MemoryFileIO is not readable"))
+    count = @lock io.fs.lock begin
+        count = min(n, bytesavailable(io))
+        GC.@preserve io unsafe_copyto!(dest, pointer(io.content, io.position + 1), count)
+        io.position += count
+        count
+    end
+    count < n && throw(EOFError())
+    nothing
 end
 
-Base.seek(io::MemoryFileIO, n::Integer) = (seek(io.buffer, n); io)
-Base.skip(io::MemoryFileIO, n::Integer) = (skip(io.buffer, n); io)
-Base.read(io::MemoryFileIO, ::Type{UInt8}) = read(io.buffer, UInt8)
-Base.unsafe_read(io::MemoryFileIO, p::Ptr{UInt8}, n::UInt) = unsafe_read(io.buffer, p, n)
-Base.write(io::MemoryFileIO, b::UInt8) = write(io.buffer, b)
-Base.unsafe_write(io::MemoryFileIO, p::Ptr{UInt8}, n::UInt) = unsafe_write(io.buffer, p, n)
-
-function Base.close(io::MemoryFileIO)
-    isopen(io) && iswritable(io) && @lock io.fs.lock io.fs.inodes[io.inode] = take!(io.buffer)
-    close(io.buffer)
+function Base.unsafe_write(io::MemoryFileIO, src::Ptr{UInt8}, n::UInt)
+    iswritable(io) || throw(ArgumentError("write failed, MemoryFileIO is not writeable"))
+    @lock io.fs.lock begin
+        start = if io.append length(io.content) else min(io.position, length(io.content)) end
+        length(io.content) < start + n && resize!(io.content, start + n)
+        GC.@preserve io unsafe_copyto!(pointer(io.content, start + 1), src, n)
+        io.position = start + n
+        modified!(io.fs, io.inode)
+    end
+    Int(n)
 end
+
+Base.read(io::MemoryFileIO, ::Type{UInt8}) = (byte = Ref{UInt8}(); unsafe_read(io, byte, 1); byte[])
+Base.write(io::MemoryFileIO, byte::UInt8) = write(io, Ref(byte))
+
+function Base.readbytes!(io::MemoryFileIO, bytes::Vector{UInt8}, nb::Integer = length(bytes))
+    @lock io.fs.lock begin
+        count = min(nb, bytesavailable(io))
+        length(bytes) < count && resize!(bytes, count)
+        GC.@preserve bytes unsafe_read(io, pointer(bytes), count)
+        count
+    end
+end
+
+# Nothing but its open streams remains of a file whose last link is removed
+modified!(fs::MemoryFilesystem, inode::UInt) = haskey(fs.mtimes, inode) && (fs.mtimes[inode] = time())
 
 function openio(fs::MemoryFilesystem, node::UInt, opts::NamedTuple)
-    inode, content = @lock fs.lock begin
-        haskey(fs.dirs, node) && throw(SystemError("open", Libc.EISDIR))
-        fs.files[node], copy(fs.inodes[fs.files[node]])
+    @lock fs.lock begin
+        haskey(fs.dirs, live(fs, node)) && throw(SystemError("open", Libc.EISDIR))
+        ino = fs.files[node]
+        content = fs.inodes[ino]
+        opts.truncate && (empty!(content); modified!(fs, ino))
+        MemoryFileIO(fs, ino, content, opts.read, opts.write, opts.append, 0, true)
     end
-    MemoryFileIO(fs, inode, IOBuffer(content; read = opts.read, write = opts.write, append = opts.append, truncate = opts.truncate))
 end
 
 Base.open(hdl::MemoryFileHandle; lock::Bool = true, kwargs...) =
@@ -308,7 +367,7 @@ function Base.touch(base::MemoryBase, path::PosixPath)
         if isnothing(node)
             newfile!(fs, start, path)
         else
-            fs.mtimes[node] = time()
+            modified!(fs, inode(fs, node))
         end
     end
     nothing
@@ -321,7 +380,7 @@ function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
         node == ROOT_NODE && throw(SystemError("rm", Libc.EBUSY))
         haskey(fs.dirs, node) && !recursive && !isempty(fs.dirs[node]) &&
             throw(SystemError("rm", Libc.ENOTEMPTY))
-        filter!(!=(node), fs.dirs[fs.parents[node]])
+        detach!(fs, node)
         unlink!(fs, node)
     end
     nothing
@@ -349,13 +408,13 @@ function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topa
             elseif haskey(fs.dirs, node)
                 throw(SystemError("rename", Libc.ENOTDIR))
             end
-            deleteat!(fs.dirs[todir], index)
+            detach!(fs, replaced)
             unlink!(fs, replaced)
         end
-        filter!(!=(node), fs.dirs[fs.parents[node]])
+        detach!(fs, node)
         push!(fs.dirs[todir], node)
         fs.names[node], fs.parents[node] = toname, todir
-        fs.ctimes[node] = fs.mtimes[todir] = time()
+        fs.ctimes[inode(fs, node)] = fs.mtimes[todir] = time()
     end
     nothing
 end
@@ -376,7 +435,7 @@ function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, to
     @lock fs.lock begin
         node = existing(lookup(fs, start, path))
         haskey(fs.files, node) || throw(SystemError("hardlink", Libc.EPERM))
-        fs.files[newnode!(fs, tostart, topath, fs.modes[node])] = fs.files[node]
+        fs.files[newnode!(fs, tostart, topath)] = fs.files[node]
     end
     nothing
 end
@@ -390,30 +449,44 @@ function slot(fs::MemoryFilesystem, start::UInt, path::PosixPath)
     dir, String(name)
 end
 
-# Create the node that `path` names from `start` (whose parent must exist), holding `fs.lock`.
-function newnode!(fs::MemoryFilesystem, start::UInt, path::PosixPath, mode::Integer)
+# Enter `path` from `start` (whose parent must exist) into its directory, holding `fs.lock`.
+function newnode!(fs::MemoryFilesystem, start::UInt, path::PosixPath)
     dir, name = slot(fs, start, path)
     any(child -> fs.names[child] == name, fs.dirs[dir]) && throw(SystemError("create", Libc.EEXIST))
     node = fs.nextid
     fs.nextid += 1
     push!(fs.dirs[dir], node)
-    fs.names[node], fs.parents[node], fs.modes[node] = name, dir, UInt16(mode)
-    fs.mtimes[node] = fs.ctimes[node] = fs.mtimes[dir] = time()
+    fs.names[node], fs.parents[node] = name, dir
+    fs.mtimes[dir] = time()
+    node
+end
+
+function newnode!(fs::MemoryFilesystem, start::UInt, path::PosixPath, mode::Integer)
+    node = newnode!(fs, start, path)
+    fs.modes[node] = UInt16(mode)
+    fs.mtimes[node] = fs.ctimes[node] = time()
     node
 end
 
 function newfile!(fs::MemoryFilesystem, start::UInt, path::PosixPath)
+    link = lookup(fs, start, path)
+    isnothing(link) || return newfile!(fs, fs.parents[link], fs.symlinks[link]) # a dangling link: create its target
     node = newnode!(fs, start, path, S_IFREG | 0o664)
     fs.files[node] = node
     fs.inodes[node] = UInt8[]
     node
 end
 
-# Drop `node` and everything beneath it from the tables; the parent's entry list is the caller's to update.
+function detach!(fs::MemoryFilesystem, node::UInt)
+    dir = fs.parents[node]
+    filter!(!=(node), fs.dirs[dir])
+    fs.mtimes[dir] = time()
+end
+
+# Drop `node` and everything beneath it from the tables, having detached it.
 function unlink!(fs::MemoryFilesystem, node::UInt)
-    foreach(child -> unlink!(fs, child), pop!(fs.dirs, node, UInt[]))
-    ino = pop!(fs.files, node, nothing)
-    isnothing(ino) || ino in values(fs.files) || delete!(fs.inodes, ino)
-    delete!(fs.symlinks, node)
-    foreach(table -> delete!(table, node), (fs.names, fs.parents, fs.modes, fs.mtimes, fs.ctimes))
+    foreach(child -> unlink!(fs, child), get(fs.dirs, node, ()))
+    ino = inode(fs, node)
+    foreach(table -> delete!(table, node), (fs.dirs, fs.files, fs.symlinks, fs.names, fs.parents))
+    ino in values(fs.files) || foreach(table -> delete!(table, ino), (fs.inodes, fs.modes, fs.mtimes, fs.ctimes))
 end

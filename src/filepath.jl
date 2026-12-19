@@ -82,9 +82,9 @@ Base.read(path::LocatedPath) = open(read, path)
 Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
 # As in Base, a path that leads nowhere is not anything, where its `stat` is an error
-function trystat(statfn::F, path::LocatedPath) where {F}
+function trystat(statfn::F, located...) where {F}
     try
-        statfn(path)
+        statfn(located...)
     catch err
         err isa SystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
         nothing
