@@ -1495,3 +1495,12 @@ end
 Sys.iswindows() || include("local.jl")
 
 Sys.islinux() && include("fuse.jl")
+
+POSIX && @testset "the examples run" begin
+    results = redirect_stdout(devnull) do
+        include(joinpath(@__DIR__, "..", "examples", "run.jl"))
+        invokelatest(getglobal, Main, :results) # defined by the script just run
+    end
+    @test length(results) == 15
+    @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
+end
