@@ -1,0 +1,73 @@
+# FIXME: Written from the FreeBSD 13+ headers for 64-bit systems, and never run.
+# Directory entries with a zero `d_fileno`, which libc's `readdir` hides, are not skipped.
+const AT_FDCWD = -100
+const AT_SYMLINK_NOFOLLOW = 0x0200
+const AT_REMOVEDIR = 0x0800
+const AT_EMPTY_PATH = 0x4000
+const O_PATH = 0x00400000
+const O_EMPTY_PATH = 0x02000000
+
+const StatForm = @NamedTuple{
+    dev::UInt64,
+    ino::UInt64,
+    nlink::UInt64,
+    mode::UInt16,
+    _0::Int16,
+    uid::UInt32,
+    gid::UInt32,
+    _1::Int32,
+    rdev::UInt64,
+    asecs::Int64,
+    ansecs::Int64,
+    msecs::Int64,
+    mnsecs::Int64,
+    csecs::Int64,
+    cnsecs::Int64,
+    bsecs::Int64,
+    bnsecs::Int64,
+    size::Int64,
+    blocks::Int64,
+    blksize::Int32,
+    flags::UInt32,
+    gen::UInt64,
+    _2::NTuple{10, UInt64}
+}
+
+# `struct dirent`
+const DENT_RECLEN_OFFSET = 16
+const DENT_TYPE_OFFSET = 18
+const DENT_NAME_OFFSET = 24
+
+const DirStream = RawFD
+
+dirstream(fd::RawFD) = fd
+readentries(fd::RawFD, buf::Memory{UInt8}) =
+    @ccall getdirentries(fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t, C_NULL::Ptr{Int64})::Cssize_t
+rewind(fd::RawFD) = @ccall lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
+closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
+
+reopenfd(fd::RawFD, flags::Integer) = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH)::Cint; 0::Cint)::RawFD
+handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
+
+# `struct kinfo_file`, whose last field is the path
+const F_KINFO = 22
+const KINFO_FILE_SIZE = 1392
+const KINFO_PATH_OFFSET = 368
+
+function handlepath(fd::RawFD)
+    info = zeros(UInt8, KINFO_FILE_SIZE)
+    GC.@preserve info begin
+        unsafe_store!(Ptr{Cint}(pointer(info)), KINFO_FILE_SIZE) # `kf_structsize`, which the caller must set
+        (@ccall fcntl(fd::RawFD, F_KINFO::Cint; info::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
+        unsafe_string(pointer(info, KINFO_PATH_OFFSET + 1))
+    end
+end
+
+function kernelcopy(from::RawFD, to::RawFD)
+    copied = 1
+    while copied > 0
+        copied = @ccall copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
+                                        typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
+    end
+    iszero(copied)
+end

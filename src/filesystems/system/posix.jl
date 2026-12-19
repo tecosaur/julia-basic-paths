@@ -1,15 +1,21 @@
-# FIXME: These constants, the dirent offsets and `StatForm` are hard-coded for glibc on x86-64
-const AT_EMPTY_PATH = 0x1000
-const O_PATH = 0x00200000
-const AT_FDCWD = -100
-const AT_SYMLINK_NOFOLLOW = 0x100
-
 using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC
+
+# Each system's file gives the constants, `StatForm` and directory entry layout read here,
+# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handleaccess` and `kernelcopy`.
+@static if Sys.islinux()
+    include("linux.jl")
+elseif Sys.isfreebsd()
+    include("freebsd.jl")
+elseif Sys.isapple()
+    include("darwin.jl")
+else
+    error("Paths has no local filesystem backend for $(Sys.KERNEL)")
+end
 
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
 function openat(dirfd::RawFD, name, flags::Integer)
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, UInt32(flags)::Cint, 0::Cint)::RawFD
+    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     finalizer(close, LocalFileHandle(fd, flags, true))
 end
@@ -37,16 +43,13 @@ end
 function reopen(hdl::LocalFileHandle, flags::Integer)
     isopen(hdl) || return hdl # Downstream methods should check for open-ness
     hdl.flags == flags && return hdl
-    procpath = string("/proc/self/fd/", reinterpret(Int32, hdl.fd))
-    newfd = @ccall open(procpath::Cstring, flags::Cint)::RawFD
-    if newfd == -1
-        throw(SystemError("open"))
-    end
+    newfd = reopenfd(hdl.fd, flags)
+    reinterpret(Int32, newfd) < 0 && throw(SystemError("open"))
     LocalFileHandle(newfd, flags, true)
 end
 
 function Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle)
-    path = readlink(string("/proc/self/fd/", reinterpret(Int32, hdl.fd)))
+    path = handlepath(hdl.fd)
     lastsep = something(findlast(==(separatorbyte(PlatformPath)), codeunits(path)), 0)
     LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(path, 1, ifelse(lastsep > 1, lastsep, 0))))
 end
@@ -93,7 +96,7 @@ end
 
 function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
     flags = openflags(; kwargs...) | JL_O_CLOEXEC
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint, mode::Cint)::RawFD
+    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
@@ -103,27 +106,6 @@ end
 Base.open(base::LocalBase, path::PlatformPath; kwargs...) = openio(dirfd(base), path, String(path); kwargs...)
 
 # Stat
-
-const StatForm = @NamedTuple{
-    dev::UInt64,
-    ino::UInt64,
-    nlink::UInt64,
-    mode::UInt32,
-    uid::UInt32,
-    gid::UInt32,
-    _0::UInt32, # Padding
-    rdev::UInt64,
-    size::UInt64,
-    blksize::UInt64,
-    blocks::UInt64,
-    asecs::UInt64,
-    ansecs::UInt64,
-    msecs::UInt64,
-    mnsecs::UInt64,
-    csecs::UInt64,
-    cnsecs::UInt64,
-    _1::NTuple{3, Int64} # glibc reserved tail; sizeof == struct stat
-}
 
 function statinterpret(desc::Union{String, RawFD}, si::StatForm, err::Int32)
     Base.Filesystem.StatStruct(
@@ -209,6 +191,7 @@ Entries are views into the reader's buffer, valid until the next refill or
 mutable struct DirReader
     const dir::LocalFilepath
     const fd::RawFD
+    const stream::DirStream
     const buf::Memory{UInt8}
     open::Bool
     pos::Int
@@ -217,7 +200,7 @@ mutable struct DirReader
 end
 
 DirReader(fd::RawFD, dir::LocalFilepath) = # a finalizer must not take the pool lock, so it drops its buffer instead
-    finalizer(reader -> release(reader, false), DirReader(dir, fd, acquirebuffer(), true, 0, 0, 0))
+    finalizer(reader -> release(reader, false), DirReader(dir, fd, dirstream(fd), acquirebuffer(), true, 0, 0, 0))
 
 Base.isopen(reader::DirReader) = reader.open
 Base.IteratorSize(::Type{DirReader}) = Base.SizeUnknown()
@@ -233,7 +216,7 @@ function release(reader::DirReader, pool::Bool)
     reader.open = false
     reader.generation += 1
     pool && @lock DIRENT_BUFFERS_LOCK push!(DIRENT_BUFFERS, reader.buf)
-    @ccall(close(reader.fd::RawFD)::Cint) < 0 && throw(SystemError("close"))
+    closestream(reader.stream) < 0 && throw(SystemError("close"))
 end
 
 """
@@ -271,7 +254,7 @@ function Base.show(io::IO, entry::DirEntry)
 end
 
 function opendir(dirfd::RawFD, name, dir::LocalFilepath)
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint, 0::Cint)::RawFD
+    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd, dir)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || throw(SystemError("openat"))
     nothing
@@ -282,14 +265,10 @@ children(dir::LocalFileHandle, path::PlatformPath) = opendir(dirfd(dir), path, L
 children(dir::LocalFileHandle) = opendir(dirfd(dir), ".", LocalFilepath("."))
 children(entry::DirEntry) = opendir(entry.reader.fd, entryname(entry), relpath(entry))
 
-const DENT_RECLEN_OFFSET = sizeof(UInt64) + sizeof(UInt64)
-const DENT_TYPE_OFFSET = DENT_RECLEN_OFFSET + sizeof(UInt16)
-const DENT_NAME_OFFSET = DENT_TYPE_OFFSET + sizeof(UInt8)
-
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
     if !iszero(reader.len) # until it is first filled, a reader is still at the start
-        @ccall(lseek(reader.fd::RawFD, 0::Int64, 0::Cint)::Int64) < 0 && throw(SystemError("lseek"))
+        rewind(reader.stream) < 0 && throw(SystemError("rewind"))
         reader.pos, reader.len = 0, 0
     end
     iterate(reader, nothing)
@@ -300,11 +279,11 @@ function Base.iterate(reader::DirReader, ::Nothing)
     buf = reader.buf
     while true
         if reader.pos >= reader.len
-            n = @ccall getdents64(reader.fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t)::Cssize_t
+            n = readentries(reader.stream, buf)
             if n <= 0
                 err = Libc.errno()
                 close(reader)
-                n < 0 && throw(SystemError("getdents64", err))
+                n < 0 && throw(SystemError("readdir", err))
                 return
             end
             reader.pos, reader.len, reader.generation = 0, n, reader.generation + 1
@@ -390,12 +369,7 @@ Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::Plat
 function copyfile(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath)
     open(base, path) do from
         open(tobase, topath; write = true, create = true, truncate = true, mode = filemode(stat(from))) do to
-            copied = 1
-            while copied > 0
-                copied = @ccall copy_file_range(fd(from)::Cint, C_NULL::Ptr{Cvoid}, fd(to)::Cint, C_NULL::Ptr{Cvoid},
-                                                typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
-            end
-            copied < 0 && write(to, from) # not possible in the kernel for these files: copy what remains by hand
+            kernelcopy(fd(from), fd(to)) || write(to, from) # by hand, what the kernel will not copy for these files
         end
     end
     nothing
@@ -430,7 +404,7 @@ function accessat(dirfd::RawFD, name, mode::Integer, flags::Integer)
 end
 
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
-    @eval Base.$f(hdl::LocalFileHandle) = accessat(dirfd(hdl), "", $mode, AT_EMPTY_PATH)
+    @eval Base.$f(hdl::LocalFileHandle) = handleaccess(dirfd(hdl), $mode)
     @eval Base.$f(base::LocalBase, path::PlatformPath) = accessat(dirfd(base), path, $mode, 0)
     @eval Base.$f(entry::DirEntry) = accessat(entry.reader.fd, entryname(entry), $mode, 0)
 end

@@ -6,6 +6,8 @@ export @p_str, Path, PosixPath, WindowsPath, handle, AbstractFileHandle, mapredu
 
 public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, FilePath, RelativePath, PathHandle
 
+public filesystem, children, copyfile # the interface functions that are not from `Base`
+
 public LocalFilepath, MemoryFilesystem, MemoryFilepath # public so that the `FilePath` aliases are shown by name
 
 include("interfaces/abstracthandles.jl")
@@ -14,10 +16,10 @@ include("interfaces/abstractfilesystem.jl")
 
 include("plainpath.jl")
 include("genericpath.jl")
-include("systems.jl")
+include("platformpaths.jl")
 include("filepath.jl")
 
-include("filesystems/local.jl")
+include("filesystems/system/local.jl")
 include("filesystems/memory.jl")
 
 include("macro.jl")
