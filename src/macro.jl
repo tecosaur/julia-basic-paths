@@ -1,7 +1,9 @@
 """
-    @p_str -> LocalFilepath
+    @p_str -> PlainPath
 
-Construct a [`LocalFilepath`](@ref) from a cross-platform literal representation.
+Construct a path from a cross-platform literal representation: a
+[`LocalFilepath`](@ref) by default, or a pure `PosixPath`/`WindowsPath` with the
+`posix`/`win` flag (`p"a/b"posix`).
 
 The path should be written in posix style, with `/` as the separator.
 
@@ -9,14 +11,20 @@ Paths starting with `~` will be expanded to the user's home directory.
 
 During construction, the part will be normalised such that:
 - Parent pseudopath segments (`..`) only appear at the start
-  of relative paths.
+  of relative paths. A literal that goes above its root (`p"/a/../.."`)
+  is an error.
 - Redundant self-referential pseudopath segments (`.`) are removed.
 - The path does not end with a separator.
 
 Similarly to strings in Julia, `\$` can be used to interpolate *path components*.
 A path component can be an `AbstractString` that forms a single path segment, an
-`AbstractVector{<:AbstractString}` of path segments, or another `LocalFilepath`. Literal
+`AbstractVector{<:AbstractString}` of path segments, or another path. Literal
 `\$` characters can be escaped with `\\\$`.
+
+When the literal starts with an interpolated path, the result is a path of that
+kind: `p"\$dir/file"` lies within the same filesystem as `dir`, whichever that
+is. A path interpolated later must be one that can be joined onto what precedes
+it, and with a flag every interpolated path must be of the flagged kind.
 
 # Examples
 
@@ -81,47 +89,19 @@ macro p_str(raw_path::String, flags...)
         throw(ArgumentError("$atname shorthand not supported. This path component can be expressed verbatim as \$'@'$(atname[2:end])."))
     end
     escaped = false
-    function makecomponent(prefix::String, val::Union{Expr, Symbol, String, Char}, suffix::String, delimorfinal::Bool)
-        var = gensym("path#segment")
-        patherr = if !delimorfinal
-            :(throw(ArgumentError($"LocalFilepath `$val` should be separated from subsequent components with a / separator")))
-        elseif !isempty(prefix) && !isempty(suffix)
-            :(throw(ArgumentError($"Cannot concatenate path ($val) with a string prefix ($(sprint(show, prefix))) or suffix ($(sprint(show, suffix)))")))
-        elseif !isempty(prefix)
-            :(throw(ArgumentError($"Cannot concatenate path ($val) with a string prefix ($(sprint(show, prefix)))")))
-        elseif !isempty(suffix)
-            :(throw(ArgumentError($"Cannot concatenate path ($val) with a string suffix ($(sprint(show, suffix)))")))
-        end
-        vecerr = if !delimorfinal
-            :(throw(ArgumentError($"LocalFilepath component vector `$val` should be separated from subsequent components with a / separator")))
-        end
-        strparts = filter(!isnothing,
-                          (if !isempty(prefix) prefix end,
-                           :(String(string($var))),
-                           if !isempty(suffix) suffix end))
-        cstr = if length(strparts) == 1
-            first(strparts)
-        else
-            Expr(:call, :*, strparts...)
-        end
-        quote
-            let $var = $(esc(val))
-                if $var isa AbstractString || $var isa AbstractChar
-                    $pathkind(validate_path($pathkind, $cstr, false))
-                elseif $var isa AbstractVector{<:AbstractString}
-                    $vecerr
-                    $pathkind([validate_path($pathkind, component, false) for component in $var])
-                elseif $var isa $pathkind
-                    $patherr
-                    $var
-                else
-                    throw(ArgumentError("Invalid path component type: $($var) of type $(typeof($var)), should be an AbstractString or LocalFilepath"))
-                end
-            end
-        end
+    # The first component is the base that the rest (pure paths of its kind, `P`) are joined onto
+    interpolated(val, site) = if !isempty(components)
+        :(component(P, $(esc(val)), $site))
+    elseif isempty(flags)
+        :(leading($pathkind, $(esc(val)), $site))
+    else
+        :(component($pathkind, $(esc(val)), $site))
     end
-    makecomponent(::String, val, ::String, ::Bool) =
-        throw(ArgumentError("Invalid path component type: $val of type $(typeof(val))"))
+    literal(text::AbstractString) = if isempty(components)
+        parseliteral(pathkind, text)
+    else
+        :(literalcomponent(P, $(parse(puretype(pathkind), text)), $(String(text))))
+    end
     while idx < ncodeunits(path)
         if escaped
             escaped = false
@@ -138,8 +118,7 @@ macro p_str(raw_path::String, flags...)
                     segstart
                 else idx end
                 if lastidx < pidx
-                    text = path[lastidx:prevind(path, pidx)]
-                    push!(components, parse(pathkind, text))
+                    push!(components, literal(path[lastidx:prevind(path, pidx)]))
                 end
             end
             idx += ncodeunits('$')
@@ -162,8 +141,9 @@ macro p_str(raw_path::String, flags...)
                 suffix = path[idx:prevind(path, sidx)]
                 idx = sidx
             end
-            push!(components, makecomponent(prefix, expr, suffix, idx > ncodeunits(path) || path[idx] == '/'))
-            if idx < ncodeunits(path) && path[idx] == separator(pathkind)
+            isdelimited = idx > ncodeunits(path) || path[idx] == '/'
+            push!(components, interpolated(expr, (; name = string(expr), prefix, suffix, isdelimited)))
+            if idx < ncodeunits(path) && path[idx] == '/'
                 idx += 1
             end
             lastidx = idx
@@ -173,18 +153,91 @@ macro p_str(raw_path::String, flags...)
     end
     if lastidx > 1 && lastidx == lastindex(path) && path[lastidx] == '/'
     elseif lastidx <= lastindex(path)
-        push!(components, parse(pathkind, path[lastidx:end]))
+        push!(components, literal(path[lastidx:end]))
     end
     pathexpr = if length(components) == 1
-        components[1]
+        first(components)
     else
-        Expr(:call, :joinpath, components...)
+        :(let base = $(first(components))
+              P = puretype(base)
+              joinpath(base, $(components[2:end]...))
+          end)
     end
     if withindepot
         :(depot_locate($pathexpr))
     else
         pathexpr
     end
+end
+
+# Literal components
+
+"""
+    parseliteral(K::Type{<:PlainPath}, text::AbstractString) -> K
+
+Parse `text`, written in a path literal, as a `K`.
+
+Unlike `parse`, for which a root is its own parent, going above the root is an
+`ArgumentError`: in a literal it can only be a mistake.
+"""
+function parseliteral(::Type{K}, text::AbstractString) where {K}
+    P = puretype(K)
+    prefix = rootprefix(P, text)
+    isempty(prefix) && return parse(K, text)
+    rest = parse(P, lstrip(==('/'), chopprefix(text, prefix)))
+    first(rest) == pseudoparent(P) &&
+        throw(ArgumentError("The path literal p\"$text\" goes above its root with `$(pseudoparent(P))`. Remove the surplus `$(pseudoparent(P))` segments; a root has no parent."))
+    joinpath(parse(K, prefix), rest)
+end
+
+literalcomponent(::Type{P}, parsed::P, ::String) where {P} = parsed
+literalcomponent(::Type{P}, _, text::String) where {P} = parse(P, text)
+
+# Interpolated components
+
+"""
+    component(P::Type{<:PlainPath}, value, site) -> PlainPath
+
+Interpret `value`, interpolated into a path literal at `site`, as a path that
+can be joined onto a path whose pure type is `P`.
+
+`site` describes where the interpolation sits: the `name` of the interpolated
+expression, the literal `prefix` and `suffix` text sharing its segment, and
+whether it `isdelimited` from the next component by a separator.
+"""
+component(::Type{P}, segment::Union{AbstractString, AbstractChar}, (; prefix, suffix)) where {P} =
+    P(validate_path(P, string(prefix, segment, suffix), false))
+
+function component(::Type{P}, segments::AbstractVector{<:AbstractString}, site) where {P}
+    checkstandalone(segments, site)
+    P([validate_path(P, segment, false) for segment in segments])
+end
+
+function component(::Type{P}, path::PlainPath, site) where {P}
+    puretype(path) === P ||
+        throw(ArgumentError("Cannot interpolate `\$$(site.name)`, a $(typeof(path)), into a path of $(P)s. Convert it to a $P, or interpolate its segments as strings."))
+    checkstandalone(path, site)
+    path
+end
+
+component(::Type, value, site) =
+    throw(ArgumentError("Cannot interpolate `\$$(site.name)` into a path: $(repr(value)) is a $(typeof(value)). Interpolate a string (as one segment), a vector of strings (as segments), or a path."))
+
+"""
+    leading(K::Type{<:PlainPath}, value, site) -> PlainPath
+
+Interpret `value`, interpolated at the start of a path literal, as the path the
+rest of the literal is joined onto: `value` itself when it is a path, of
+whichever kind, and otherwise a `K`.
+"""
+leading(::Type, path::PlainPath, site) = (checkstandalone(path, site); path)
+leading(::Type{K}, value, site) where {K} = component(K, value, site)
+
+function checkstandalone(value, (; name, prefix, suffix, isdelimited))
+    isdelimited ||
+        throw(ArgumentError("`\$$name` is a $(typeof(value)), and must be separated from the component that follows it with a `/`."))
+    isempty(prefix) && isempty(suffix) ||
+        throw(ArgumentError("`\$$name` is a $(typeof(value)), and cannot share a segment with the text $(repr(prefix * suffix)). Only a string can be combined with text; separate them with a `/`."))
 end
 
 function depot_remove(path::String)

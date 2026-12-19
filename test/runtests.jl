@@ -128,6 +128,26 @@ end
     @test_throws Paths.InvalidSegment P("/home/u\0ser")
 end
 
+@testset "literals cannot go above their root" begin
+    expand(literal, flags...) = macroexpand(@__MODULE__, Expr(:macrocall, Symbol("@p_str"), LineNumberNode(0), literal, flags...))
+    for literal in ["/..", "/a/../..", "/a/b/../../../c", "//.."]
+        @test_throws ArgumentError expand(literal)
+        @test_throws ArgumentError expand(literal, "posix")
+    end
+    @test_throws ArgumentError expand("C:/..", "win")
+    @test_throws ArgumentError expand("C:/a/../..", "win")
+    @test p"/a/.." === p"/"
+    @test p"/a/../b" === p"/b"
+    @test p"//a" === p"/a"
+    @test String(p"../..") == "../.."
+    @test p"C:/a/.."win === WindowsPath("C:")
+    @test p"C:/a/b"win === WindowsPath("C:/a/b")
+    root, up = p"/", ".."
+    @test_throws Paths.InsufficientParents p"$root/.."
+    @test_throws Paths.InvalidSegment p"$root/$up"
+    @test String(P("/..")) == String(parse(P, "/a/../..")) == "/"
+end
+
 @testset "literal interpolation" begin
     dir, name, segs, bad, num = p"/srv/data", "report", ["a", "b"], "a/b", 1
     @test String(p"$dir/$name") == "/srv/data/report"
@@ -138,7 +158,28 @@ end
     @test_throws Paths.InvalidSegment p"$dir/$bad"
     @test_throws ArgumentError p"$dir/$num"
     win = p"C:/x"win
-    @test_throws ArgumentError p"$win/y"
+    @test p"$win/y" === WindowsPath("C:/x/y")
+    @test_throws ArgumentError p"$dir/$win"
+    @test_throws ArgumentError p"$win/y"posix
+    pure, rel = P("/a"), p"x/y"
+    @test p"$pure/b/$name" === P("/a/b/report")
+    @test p"$pure/b"posix === P("/a/b")
+    @test p"$dir/$rel" == p"/srv/data/x/y"
+    @test_throws ArgumentError p"$pure/$rel"
+    @test_throws ArgumentError joinpath(pure, rel)
+    @test_throws ArgumentError p"pre$dir"
+    @test_throws ArgumentError p"$dir$name"
+    @test_throws ArgumentError p"$dir/pre$segs"
+    fs = Paths.MemoryFilesystem()
+    mroot = Paths.MemoryFilepath(fs, "/")
+    @test p"$mroot/output/$name.txt" == Paths.MemoryFilepath(fs, "/output/report.txt")
+    @test p"$mroot/$segs" isa Paths.MemoryFilepath
+    @test_throws ArgumentError p"$mroot/$dir"
+    @test_throws ArgumentError p"$mroot/$rel"
+    @test_throws Paths.InvalidSegment p"$mroot/$bad"
+    located(base, leaf) = p"$base/sub/$leaf"
+    @test (@inferred located(dir, name)) == p"/srv/data/sub/report"
+    @test (@inferred located(mroot, name)) isa Paths.MemoryFilepath
 end
 
 @testset "one path type for every filesystem" begin

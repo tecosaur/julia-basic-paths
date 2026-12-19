@@ -137,6 +137,11 @@ end
     joinpsudoparent(a::GenericPlainPath{P}, b::GenericPlainPath{P})
 
 Join one path (`a`) with another that starts with one or more pseudo-parent segments.
+
+Going above the root of `a` throws an `InsufficientParents` error. This is
+deliberately stricter than parsing, where the root is its own parent: a parsed
+string is accepted as the operating system would read it, while a join that
+escapes its base is more likely a mistake.
 """
 Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, b::GenericPlainPath{P}) where {P}
     sep, parentseg = separatorbyte(P), pseudoparent(P)

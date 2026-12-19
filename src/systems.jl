@@ -80,7 +80,7 @@ function PosixPath(components::AbstractVector{<:AbstractString})
 end
 
 Base.@assume_effects :foldable function PosixPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, Int(startswith(path, '/')); separators = ('/',),
+    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(PosixPath, path)); separators = ('/',),
                                                 validate = segment -> validate_path(PosixPath, segment, false))
     PosixPath(GenericPlainPath{PosixPath}(data, rootsep, lastsep))
 end
@@ -124,12 +124,20 @@ function WindowsPath(components::AbstractVector{<:AbstractString})
 end
 
 Base.@assume_effects :foldable function WindowsPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(windowsdrive(path)); separators = ('\\', '/'),
+    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(WindowsPath, path)); separators = ('\\', '/'),
                                                 validate = segment -> validate_path(WindowsPath, segment, false))
     WindowsPath(GenericPlainPath{WindowsPath}(data, rootsep, lastsep))
 end
 
 windowsdrive(path::AbstractString) = something(match(WINDOWS_DRIVE_RE, path).captures[1])
+
+"""
+    rootprefix(::Type{P<:PlainPath}, path::AbstractString) -> AbstractString
+
+The leading text of `path` that names its root as a `P`, empty when `path` is relative.
+"""
+rootprefix(::Type{PosixPath}, path::AbstractString) = SubString(path, 1, Int(startswith(path, '/')))
+rootprefix(::Type{WindowsPath}, path::AbstractString) = windowsdrive(path)
 
 Base.parse(::Type{WindowsPath}, path::AbstractString) = WindowsPath(path)
 

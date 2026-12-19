@@ -30,6 +30,16 @@ end
 filesystem(path::FilePath) = path.fs
 genericpath(path::FilePath) = genericpath(path.path)
 
+"""
+    puretype(path::PlainPath) -> Type{<:PlainPath}
+    puretype(::Type{<:PlainPath}) -> Type{<:PlainPath}
+
+The type of the pure path that `path` is, or that it locates within a filesystem.
+"""
+puretype(path::PlainPath) = puretype(typeof(path))
+puretype(::Type{P}) where {P <: PlainPath{Unhandleable}} = P
+puretype(::Type{<:FilePath{<:Any, P}}) where {P} = P
+
 separator(::Type{<:FilePath{<:Any, P}}) where {P} = separator(P)
 pseudoself(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoself(P)
 pseudoparent(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoparent(P)
@@ -58,6 +68,9 @@ function Base.joinpath(a::FilePath, b::FilePath)
         throw(ArgumentError("Cannot join $a with $b, a path of a different filesystem. Join with its pure path (`convert($(typeof(b.path)), path)`) instead, if it should be reinterpreted within the first filesystem."))
     FilePath(a.fs, joinpath(a.path, b.path))
 end
+
+Base.joinpath(a::PlainPath, b::FilePath) =
+    throw(ArgumentError("Cannot join $b, a path within a filesystem, onto the pure path $a. Join its pure path (`convert($(typeof(b.path)), path)`) instead."))
 
 Base.:(==)(a::T, b::T) where {T <: FilePath} = a.fs === b.fs && a.path == b.path
 Base.hash(path::FilePath, h::UInt) = hash(path.path, hash(path.fs, h))
