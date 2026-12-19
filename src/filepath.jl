@@ -67,7 +67,7 @@ Base.hash(path::FilePath, h::UInt) = hash(path.path, hash(path.fs, h))
 
 # Filesystem operations
 
-const LocatedPath = Union{FilePath, RelativePath}
+const ActualPath = Union{FilePath, RelativePath}
 
 base(path::FilePath) = path.fs
 base(path::RelativePath) = path.parent
@@ -75,11 +75,11 @@ base(path::RelativePath) = path.parent
 # Reading
 
 for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(path::LocatedPath; kwargs...) = $f(base(path), path.path; kwargs...)
+    @eval $f(path::ActualPath; kwargs...) = $f(base(path), path.path; kwargs...)
 end
 
-Base.read(path::LocatedPath) = open(read, path)
-Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
+Base.read(path::ActualPath) = open(read, path)
+Base.read(path::ActualPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
 # As in Base, a path that leads nowhere is not anything, where its `stat` is an error
 function trystat(statfn::F, located...) where {F}
@@ -92,31 +92,31 @@ function trystat(statfn::F, located...) where {F}
 end
 
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
-    @eval Base.$f(path::LocatedPath) = (st = trystat(stat, path); !isnothing(st) && $f(st))
+    @eval Base.$f(path::ActualPath) = (st = trystat(stat, path); !isnothing(st) && $f(st))
 end
 
 for f in (:filemode, :filesize, :mtime, :ctime, :uperm, :gperm, :operm, :issetuid, :issetgid, :issticky)
-    @eval Base.$f(path::LocatedPath) = $f(stat(path))
+    @eval Base.$f(path::ActualPath) = $f(stat(path))
 end
 
 # Writing
 
 for f in (:mkdir, :touch, :rm)
-    @eval Base.$f(path::LocatedPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
+    @eval Base.$f(path::ActualPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
 end
 
-Base.rename(src::LocatedPath, dst::LocatedPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
-Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
+Base.rename(src::ActualPath, dst::ActualPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
+Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
 # Copying and moving
 
-function Base.cp(src::LocatedPath, dst::LocatedPath; force::Bool = false, follow_symlinks::Bool = false)
+function Base.cp(src::ActualPath, dst::ActualPath; force::Bool = false, follow_symlinks::Bool = false)
     vacate("copy", src, dst, force)
     copytree(base(src), src.path, base(dst), dst.path, follow_symlinks)
     dst
 end
 
-function Base.mv(src::LocatedPath, dst::LocatedPath; force::Bool = false)
+function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
     vacate("move", src, dst, force)
     try
         Base.rename(src, dst)
@@ -129,7 +129,7 @@ function Base.mv(src::LocatedPath, dst::LocatedPath; force::Bool = false)
 end
 
 # As in Base, a destination that exists is only replaced when forced, and never by itself
-function vacate(operation::String, src::LocatedPath, dst::LocatedPath, force::Bool)
+function vacate(operation::String, src::ActualPath, dst::ActualPath, force::Bool)
     isnothing(trystat(lstat, dst)) && return
     force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
     from, to = trystat(stat, src), trystat(stat, dst)
@@ -163,11 +163,11 @@ end
 
 # Links
 
-Base.lstat(path::LocatedPath) = lstat(base(path), path.path)
-Base.islink(path::LocatedPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
-Base.readlink(path::LocatedPath) = readlink(base(path), path.path)
-Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
-Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
+Base.lstat(path::ActualPath) = lstat(base(path), path.path)
+Base.islink(path::ActualPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
+Base.readlink(path::ActualPath) = readlink(base(path), path.path)
+Base.symlink(target::AbstractString, link::ActualPath) = (symlink(target, base(link), link.path); link)
+Base.hardlink(src::ActualPath, dst::ActualPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
 
 # A handle that is a path
 
