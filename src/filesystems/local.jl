@@ -66,6 +66,29 @@ end
 
 const LocalRelpath = RelativePath{LocalFileHandle, LocalFilepath}
 
+# Helpers shared by the platform backends
+
+function checkopen(hdl::LocalFileHandle)
+    if !isopen(hdl)
+        throw(ArgumentError("File handle is not open"))
+    end
+end
+
+function joinname(dir::LocalFilepath, name::AbstractString)
+    gdir = genericpath(dir)
+    gdir.data == pseudoself(PureLocalFilepath) &&
+        return LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(String(name), 0, 0)))
+    dlen, nlen = ncodeunits(gdir.data), ncodeunits(name)
+    sep = dlen + (codeunit(gdir.data, dlen) != separatorbyte(PureLocalFilepath))
+    out = Base._string_n(sep + nlen)
+    GC.@preserve out gdir name begin
+        unsafe_copyto!(pointer(out), pointer(gdir.data), dlen)
+        unsafe_store!(pointer(out, sep), separatorbyte(PureLocalFilepath))
+        unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
+    end
+    LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
+end
+
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()
     include("windows.jl")

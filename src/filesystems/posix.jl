@@ -17,12 +17,6 @@ end
 handle(path::LocalFilepath, flags::Integer = O_PATH) = openat(RawFD(AT_FDCWD), path, flags)
 handle(rel::LocalRelpath, flags::Integer = O_PATH) = (checkopen(rel.parent); openat(rel.parent.fd, rel.path, flags))
 
-function checkopen(hdl::LocalFileHandle)
-    if !isopen(hdl)
-        throw(ArgumentError("File handle is not open"))
-    end
-end
-
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
@@ -248,21 +242,6 @@ function entryname(entry::DirEntry)
     StringView(view(entry.reader.buf, Int(entry.nameoffset):Int(entry.nameoffset) + entry.namelen - 1))
 end
 
-function joinname(dir::LocalFilepath, name::AbstractString)
-    gdir = genericpath(dir)
-    gdir.data == pseudoself(PureLocalFilepath) &&
-        return LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(String(name), 0, 0)))
-    dlen, nlen = ncodeunits(gdir.data), ncodeunits(name)
-    sep = dlen + (codeunit(gdir.data, dlen) != separatorbyte(PureLocalFilepath))
-    out = Base._string_n(sep + nlen)
-    GC.@preserve out gdir name begin
-        unsafe_copyto!(pointer(out), pointer(gdir.data), dlen)
-        unsafe_store!(pointer(out, sep), separatorbyte(PureLocalFilepath))
-        unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
-    end
-    LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
-end
-
 Base.basename(entry::DirEntry) = String(entryname(entry))
 relpath(entry::DirEntry) = joinname(entry.reader.dir, entryname(entry))
 Base.parent(entry::DirEntry) = entry.reader.dir
@@ -355,6 +334,16 @@ end
 Base.stat(entry::DirEntry) = fstatat(entry, 0)
 Base.lstat(entry::DirEntry) = fstatat(entry, AT_SYMLINK_NOFOLLOW)
 
+# The generic `lstat` resolves through `handle`, which follows a final symlink; `O_NOFOLLOW` pins the link itself
+function Base.lstat(path::LocalFilepath)
+    hdl = handle(path, O_PATH | JL_O_NOFOLLOW)
+    try
+        stat(hdl)
+    finally
+        close(hdl)
+    end
+end
+
 function fstatat(entry::DirEntry, flags::Integer)
     statbuf = Ref{StatForm}()
     err = @ccall fstatat(entry.reader.fd::RawFD, entryname(entry)::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
@@ -368,6 +357,11 @@ for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01
     @eval function Base.$f(hdl::LocalFileHandle)
         checkopen(hdl)
         ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, $mode::Cint, AT_EMPTY_PATH::Cint)::Int32
+        ret ∉ (0, -1) && throw(SystemError("faccessat"))
+        ret == 0
+    end
+    @eval function Base.$f(entry::DirEntry)
+        ret = @ccall faccessat(entry.reader.fd::RawFD, entryname(entry)::Ptr{UInt8}, $mode::Cint, 0::Cint)::Int32
         ret ∉ (0, -1) && throw(SystemError("faccessat"))
         ret == 0
     end

@@ -245,6 +245,14 @@ if Sys.islinux()
             close(afile)
             @test_throws ArgumentError isreadable(afile)
             @test_throws MethodError isreadable(root)
+            access = Dict(bname(e) => (isreadable(e), isexecutable(e)) for e in Paths.children(h))
+            @test access["a.txt"] == (true, false)
+            @test access["sub"] == (true, true)
+            @test islink(lstat(parse(Paths.LocalFilepath, joinpath(d, "linkfile"))))
+            target = handle(parse(Paths.LocalFilepath, joinpath(d, "linkfile")))
+            @test !islink(stat(target))
+            close(target)
+            @test !islink(lstat(parse(Paths.LocalFilepath, joinpath(d, "a.txt"))))
             owned = Paths.children(parse(Paths.LocalFilepath, joinpath(d, "sub")))
             @test length(collect(owned)) == 1
             @test_throws ArgumentError first(owned)
@@ -383,4 +391,181 @@ end
     @test errno(() -> handle(M("/linkdir"))) == Libc.ENOENT
     @test sort(map(bname, Paths.children(h))) == ["a2.txt", "empty", "linkdir", "linkfile", "loop1", "loop2", "new.txt", "touched"]
     @test sprint(show, fs) == "MemoryFilesystem(2 dirs, 3 files, 4 symlinks)"
+end
+
+if Sys.iswindows()
+
+@testset "Paths.jl windows filesystem backend" begin
+    mktempdir() do tmp
+        write(joinpath(tmp, "a.txt"), "hello")
+        mkpath(joinpath(tmp, "sub"))
+        write(joinpath(tmp, "sub", "b.txt"), "world")
+
+        dir = parse(Paths.LocalFilepath, tmp)
+        @test isabsolute(dir)
+        @test length(dir) > 0
+
+        # handle -> stat
+        h = handle(dir)
+        @test isopen(h)
+        @test isdir(h)
+        @test islink(h) == false
+        st = stat(h)
+        @test stat(dir).size == st.size # `Path` resolvable resolves through a handle
+        close(h)
+        @test !isopen(h)
+
+        # file handle -> stat -> open -> read
+        f = joinpath(dir, p"a.txt")
+        fh = handle(f)
+        @test isfile(fh)
+        @test filesize(fh) == 5
+        io = open(f; read = true)
+        @test read(io, String) == "hello"
+        close(io)
+        close(fh)
+
+        # closing a stream opened over a handle must not close the shared OS handle
+        fh = handle(f, UInt32(Paths.GENERIC_READ))
+        io = open(fh; read = true)
+        @test read(io, String) == "hello"
+        close(io)
+        @test filesize(fh) == 5 # handle survives `close(io)`
+        close(fh)
+
+        # create + write + read back
+        g = joinpath(dir, p"new.txt")
+        io = open(g; write = true)
+        write(io, "abc")
+        close(io)
+        io = open(g; read = true)
+        @test read(io, String) == "abc"
+        close(io)
+
+        # append
+        io = open(g; append = true)
+        write(io, "def")
+        close(io)
+        io = open(g; read = true)
+        @test read(io, String) == "abcdef"
+        close(io)
+
+        # directory listing
+        entries = collect(Paths.children(dir))
+        @test sort(basename.(entries)) == ["a.txt", "new.txt", "sub"]
+        sub = only(filter(isdir, entries))
+        @test basename(sub) == "sub"
+        @test basename.(collect(Paths.children(sub))) == ["b.txt"]
+        file_entry = only(filter(e -> basename(e) == "a.txt", entries))
+        @test isfile(file_entry)
+
+        # entries resolve relative to the pinned directory handle
+        @test filesize(stat(file_entry)) == 5
+        @test filesize(handle(file_entry)) == 5
+        @test isdir(stat(sub))
+        @test parent(file_entry) == dir
+
+        # directory opens follow junctions and directory symlinks
+        link = tmp * "_link"
+        run(`cmd /c mklink /J $link $tmp`)
+        @test sort(basename.(collect(Paths.children(parse(Paths.LocalFilepath, link))))) ==
+              ["a.txt", "new.txt", "sub"]
+
+        # `stat` follows the junction to its target; `lstat` stays on the link
+        lp = parse(Paths.LocalFilepath, link)
+        @test samefile(stat(lp), stat(dir))
+        @test !samefile(lstat(lp), stat(dir))
+        @test islink(handle(lp))
+
+        # entry nature: links report their target through stat-based queries
+        jentry = only(e for e in Paths.children(parse(Paths.LocalFilepath, dirname(tmp))) if
+                      basename(e) == basename(tmp) * "_link")
+        @test islink(jentry)
+        @test isdir(jentry) # the target is a directory
+        @test !isfile(jentry)
+        @test samefile(stat(jentry), stat(dir))
+        @test !samefile(lstat(jentry), stat(dir))
+
+        # children of a handle
+        h = handle(dir)
+        @test sort(basename.(collect(Paths.children(h)))) == ["a.txt", "new.txt", "sub"]
+        close(h)
+
+        # relative paths resolve against the pinned parent handle
+        h = handle(dir)
+        rel = Paths.LocalRelpath(h, Paths.LocalFilepath("a.txt"))
+        hr = handle(rel)
+        @test filesize(hr) == 5
+        close(hr)
+        io = open(rel; read = true)
+        @test read(io, String) == "hello"
+        close(io)
+        deep = Paths.LocalRelpath(h, Paths.LocalFilepath("sub/b.txt"))
+        io = open(deep; read = true)
+        @test read(io, String) == "world"
+        close(io)
+        subrel = Paths.LocalRelpath(h, Paths.LocalFilepath("sub"))
+        @test basename.(collect(Paths.children(subrel))) == ["b.txt"]
+        close(h)
+
+        # `open(::DirEntry)` goes through the pinned directory handle
+        io = open(file_entry; read = true)
+        @test read(io, String) == "hello"
+        close(io)
+
+        # samefile on handles
+        h1, h2 = handle(f), handle(f)
+        h3 = handle(joinpath(dir, p"sub"))
+        @test samefile(h1, h2)
+        @test !samefile(h1, h3)
+        close(h1); close(h2); close(h3)
+
+        # access checks: same answer through paths, handles and entries
+        @test isreadable(f)
+        @test iswritable(f)
+        @test isexecutable(f)
+        fh = handle(f)
+        @test isreadable(fh) # permissions of the file, not of the handle's flags
+        @test iswritable(fh)
+        @test isexecutable(fh)
+        close(fh)
+        @test isreadable(file_entry)
+
+        # filesystem traversal
+        @test mapreducepath(_ -> 1, _ -> 0, +, dir) == 2 # branches: dir + sub
+        @test mapreducepath(_ -> 1, +, dir) == 5         # all nodes: dir, sub, 3 files
+
+        run(`cmd /c rmdir $link`)    # the junction only; its target is `tmp`
+        close(first(entries).reader) # release the pinned handles before cleanup
+        GC.gc()                      # finalize the readers created inside mapreducepath
+    end
+
+    # read-only attribute
+    mktempdir() do tmp
+        ro = joinpath(tmp, "ro.txt")
+        write(ro, "x")
+        chmod(ro, 0o444)
+        p = parse(Paths.LocalFilepath, ro)
+        @test isreadable(p)
+        @test !iswritable(p)
+        ph = handle(p)
+        @test isreadable(ph) # attribute-only handle: the file is still readable
+        @test !iswritable(ph)
+        close(ph)
+        @test_throws SystemError open(p; write = true)
+    end
+end
+
+@testset "windows NT helpers" begin
+    @test Paths.ntpath("C:\\x") == "\\??\\C:\\x"
+    @test Paths.ntpath("\\\\?\\C:\\x") == "\\??\\C:\\x"
+    @test Paths.ntpath("\\\\srv\\share\\f") == "\\??\\UNC\\srv\\share\\f"
+    @test Paths.ntpath("\\\\?\\UNC\\srv\\share") == "\\??\\UNC\\srv\\share"
+    @test Paths.filetime(UInt32(0), UInt32(0)) < 0 # FILETIME 0 is 1601, before the unix epoch
+    @test Paths.filetime(UInt32(Paths.FILETIME_EPOCH_OFFSET & 0xffffffff),
+                         UInt32(Paths.FILETIME_EPOCH_OFFSET >> 32)) == 0.0 # exactly 1970-01-01
+    @test_throws ArgumentError Paths.ntopen(C_NULL, zeros(UInt16, 32768),
+                                            UInt32(Paths.SYNCHRONIZE), Paths.FILE_OPEN, UInt32(0))
+end
+
 end
