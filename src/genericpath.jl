@@ -123,9 +123,14 @@ end
 Join paths `a` and `b` together with the path separator of `P`.
 """
 function pathconcat(a::GenericPlainPath{P}, b::GenericPlainPath{P}) where {P}
-    cdata = a.data * separator(P) * b.data
-    lastsep = ncodeunits(a.data) + b.lastsep + 1
-    GenericPlainPath{P}(cdata, a.rootsep, lastsep)
+    alen, sep = ncodeunits(a.data), separatorbyte(P)
+    cdata, joint = if codeunit(a.data, alen) == sep # a root that is itself a separator
+        concat(a.data, b.data), alen
+    else
+        concat(a.data, sep, b.data), alen + 1
+    end
+    lastsep = joint + b.lastsep
+    GenericPlainPath{P}(cdata, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
 end
 
 """

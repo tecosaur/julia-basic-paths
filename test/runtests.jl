@@ -13,9 +13,14 @@ const P = PosixPath
     @test String(joinpath(P("a/b"), P("../c/dd"))) == "a/c/dd"
     @test String(joinpath(P("a"), P(".."))) == "."
     @test_throws Paths.InsufficientParents joinpath(P("/"), P(".."))
+    @test String(joinpath(P("/"), P("a"))) == "/a"
+    @test String(joinpath(P("/"), P("a/b"))) == "/a/b"
+    @test joinpath(WindowsPath("C:"), WindowsPath("a")) === WindowsPath("C:/a")
+    @test joinpath(WindowsPath("C:"), WindowsPath("a/b")) === WindowsPath("C:/a/b")
+    @test joinpath(WindowsPath("C:/a"), WindowsPath("b")) === WindowsPath("C:/a/b")
     # Parent/basename must agree with the joined string, i.e. `lastsep` is consistent
     for (a, b) in [("/a/b/c", "../d"), ("/a/b/c", "../../d"), ("/a/b/c", "../../../d"),
-                   ("a/b", "../c/dd"), ("a/b/c", "../../d/e/f")]
+                   ("a/b", "../c/dd"), ("a/b/c", "../../d/e/f"), ("/", "a"), ("/", "a/b"), ("/a", "b"), ("a", "b/c")]
         joined = joinpath(P(a), P(b))
         @test joined == P(String(joined))
         @test parent(joined) == parent(P(String(joined)))
@@ -70,6 +75,8 @@ end
     @test String(P("/")) == "/"
     @test String(P("a/b/")) == "a/b"
     @test String(parse(P, SubString("/x/y/../z"))) == "/x/z"
+    @test P(SubString("/a//b/../c")) === P("/a/c")
+    @test isabsolute(P(SubString("/a")))
     @test_throws Paths.InvalidSegment P("a/b\0c")
     for s in ["/a/b/c", "a/b/c", "/", ".", "..", "../a", "a"]
         p = P(s)
@@ -85,6 +92,11 @@ end
     @test String(W("a/b\\..\\c")) == "a\\c"
     @test String(W("//server/share/x/../y")) == "\\\\server\\share\\y"
     @test_throws Paths.InvalidSegment W("C:/a/CON")
+    @test W(SubString("C:/a/../b")) === W("C:\\b")
+    @test splitdrive(W("C:/a/b")) == ("C:", W("a/b"))
+    @test splitdrive(W("a/b")) == ("", W("a/b"))
+    @test splitdrive(W("C:")) == ("C:", W("."))
+    @test splitdrive(W("//server/share/x")) == ("\\\\server\\share", W("x"))
 end
 
 @testset "joinpath surplus parents" begin

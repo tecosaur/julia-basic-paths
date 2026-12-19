@@ -17,11 +17,14 @@ genericpath(path::WindowsPath) = path.path
 pseudoself(::Type{<:Union{PosixPath, WindowsPath}}) = "."
 pseudoparent(::Type{<:Union{PosixPath, WindowsPath}}) = ".."
 
+"""
+    splitdrive(path::WindowsPath) -> (drive::String, rest::WindowsPath)
+
+Split `path` into its drive (empty when it has none) and the path relative to it.
+"""
 function Base.splitdrive(path::WindowsPath)
-    drive, rest = splitdrive(String(path))
-    lastsep = something(findlast(==(separatorbyte(WindowsPath)), codeunits(rest)), 0)
-    WindowsPath(drive, ncodeunits(drive), 0, 0),
-    WindowsPath(rest, 0, lastsep , 0)
+    drive = windowsdrive(String(path))
+    String(drive), WindowsPath(String(chopprefix(String(path), drive)))
 end
 
 # Validation
@@ -65,14 +68,7 @@ Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}},
     end
 end
 
-Base.@assume_effects :foldable function PosixPath(segment::AbstractString)
-    if segment == string(separator(PosixPath))
-        PosixPath(GenericPlainPath{PosixPath}(segment, 1, 0))
-    else
-        validate_path(PosixPath, segment)
-        PosixPath(GenericPlainPath{PosixPath}(segment, 0, 0))
-    end
-end
+PosixPath(path::AbstractString) = PosixPath(String(path))
 
 function PosixPath(components::AbstractVector{<:AbstractString})
     isempty(components) && throw(EmptyPath{PosixPath}())
@@ -89,7 +85,7 @@ Base.@assume_effects :foldable function PosixPath(path::String)
     PosixPath(GenericPlainPath{PosixPath}(data, rootsep, lastsep))
 end
 
-Base.parse(::Type{PosixPath}, path::AbstractString) = PosixPath(String(path))
+Base.parse(::Type{PosixPath}, path::AbstractString) = PosixPath(path)
 
 # Windows
 
@@ -116,15 +112,7 @@ end
 # Grabbed from `base/path.jl`
 const WINDOWS_DRIVE_RE = r"^([\\/][\\/]\?[\\/]UNC[\\/][^\\/]+[\\/][^\\/]+|[\\/][\\/]\?[\\/][^\\/]+:|[\\/][\\/][^\\/]+[\\/][^\\/]+|[^\\/]+:|)(.*)$"sa
 
-Base.@assume_effects :foldable function WindowsPath(segment::AbstractString)
-    m = match(WINDOWS_DRIVE_RE, segment)::AbstractMatch
-    if ncodeunits(something(m.captures[1])) == ncodeunits(segment)
-        WindowsPath(GenericPlainPath{WindowsPath}(segment, ncodeunits(segment) + 1, 0))
-    else
-        validate_path(WindowsPath, segment)
-        WindowsPath(GenericPlainPath{WindowsPath}(segment, 0, 0))
-    end
-end
+WindowsPath(path::AbstractString) = WindowsPath(String(path))
 
 function WindowsPath(components::AbstractVector{<:AbstractString})
     isempty(components) && throw(EmptyPath{WindowsPath}())
@@ -143,7 +131,7 @@ end
 
 windowsdrive(path::AbstractString) = something(match(WINDOWS_DRIVE_RE, path).captures[1])
 
-Base.parse(::Type{WindowsPath}, path::AbstractString) = WindowsPath(String(path))
+Base.parse(::Type{WindowsPath}, path::AbstractString) = WindowsPath(path)
 
 """
     parsepath(path::String, rootlen::Int; separators, validate, pseudoself = ".", pseudoparent = "..")
