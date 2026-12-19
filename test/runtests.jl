@@ -518,6 +518,24 @@ end
     @test all(isreadable, Paths.children(M("/d"))) && !any(isexecutable, Paths.children(M("/d")))
 end
 
+@testset "the stat of a path that leads nowhere" begin
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    errno(f) = try f(); 0 catch e; e.errnum end
+    mktempdir() do tmp
+        for root in (mem, parse(Paths.LocalFilepath, tmp), Paths.FilePath(Paths.ReadOnlyFilesystem(mem.fs), P("/")), Paths.FilePath(Paths.JailedFilesystem(parse(Paths.LocalFilepath, tmp)), P("/")),
+                     Paths.FilePath(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()), P("/")))
+            isfile(p"$root/file") || write(p"$root/file", "here")
+            for path in (p"$root/missing", p"$root/missing/deeper", p"$root/file/beneath")
+                @test !ispath(stat(path)) && !ispath(lstat(path)) && iszero(filesize(stat(path)))
+                @test !ispath(path) && !isfile(path) && !isdir(path) && !islink(path) && !isreadable(path)
+                @test errno(() -> filesize(path)) in (Libc.ENOENT, Libc.ENOTDIR) && errno(() -> read(path)) in (Libc.ENOENT, Libc.ENOTDIR)
+            end
+            @test ispath(stat(p"$root/file")) && filesize(p"$root/file") == 4
+            @test errno(() -> stat(handle(p"$root/missing"))) == Libc.ENOENT
+        end
+    end
+end
+
 @testset "in-memory files larger than a block" begin
     fs, block = Paths.MemoryFilesystem(), Paths.MEMORY_BLOCK
     M(s) = Paths.MemoryFilepath(fs, s)
@@ -899,6 +917,162 @@ end
                 switch[] = available
             end
         end
+    end
+end
+
+@testset "merged and copy-on-write filesystems" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
+    ensure(dir) = if !ispath(dir)
+        ensure(parent(dir))
+        mkdir(dir)
+    end
+    function populated(files...)
+        fs = Paths.MemoryFilesystem()
+        for (name, content) in files
+            path = Paths.MemoryFilepath(fs, name)
+            ensure(parent(path))
+            if content isa Symbol symlink(String(content), path) else write(path, content) end
+        end
+        fs
+    end
+    upper = populated("/a.txt" => "upper", "/dir/x" => "ux", "/link" => :dir, "/clash" => "a file", "/only-upper" => "u", "/deep/abs" => Symbol("/dir/y"))
+    lower = populated("/a.txt" => "lower", "/b.txt" => "lower", "/dir/x" => "lx", "/dir/y" => "ly", "/clash/inner" => "hidden", "/dir/sub/z" => "z")
+    merged = Paths.MergedFilesystem(upper, lower)
+    M(s) = Paths.FilePath(merged, P(s))
+    @test isreadonly(merged) && M("/") isa Path && isdir(M("/")) && handle(M("/dir")) isa Paths.PathHandle
+    @test read(M("/a.txt"), String) == "upper" && read(M("/b.txt"), String) == "lower" && read(M("/only-upper"), String) == "u"
+    @test names(M("/")) == ["a.txt", "b.txt", "clash", "deep", "dir", "link", "only-upper"]
+    @test names(M("/dir")) == ["sub", "x", "y"] && read(M("/dir/x"), String) == "ux" && read(M("/dir/sub/z"), String) == "z"
+    @test read(M("/link/y"), String) == "ly" && names(M("/link")) == names(M("/dir")) && islink(M("/link")) && isdir(M("/link"))
+    @test read(M("/deep/abs"), String) == "ly" && readlink(M("/deep/abs")) == "/dir/y" && read(M("/dir/../dir/sub/../y"), String) == "ly"
+    @test isfile(M("/clash")) && !ispath(M("/clash/inner")) && errno(() -> read(M("/clash/inner"))) == Libc.ENOTDIR
+    @test !ispath(stat(M("/nope"))) && !ispath(stat(M("/nope/deeper")))
+    @test errno(() -> write(M("/new"), "x")) == errno(() -> mkdir(M("/newdir"))) == errno(() -> rm(M("/a.txt"))) == Libc.EROFS
+    @test mapreducepath(_ -> 1, +, M("/")) == 13 && filesize(M("/dir/y")) == 2
+    dir = handle(M("/dir"))
+    @test read(Paths.RelativePath(dir, P("sub/z")), String) == "z" && islink(stat(handle(M("/link"); follow = false)))
+    function exercise(base, delta)
+        fs = Paths.CopyOnWriteFilesystem(base, delta)
+        C(s) = Paths.FilePath(fs, P(s))
+        D(s) = Paths.FilePath(delta, P(s))
+        B(s) = Paths.FilePath(base, P(s))
+        @test !isreadonly(fs) && read(C("/a.txt"), String) == "lower" && names(C("/")) == ["a.txt", "b.txt", "clash", "dir"]
+        write(C("/new.txt"), "new"); write(C("/dir/added"), "added")
+        @test read(C("/new.txt"), String) == "new" && names(C("/dir")) == ["added", "sub", "x", "y"] && !ispath(B("/new.txt")) && isfile(D("/dir/added"))
+        open(io -> write(io, " more"), C("/a.txt"); append = true)
+        @test read(C("/a.txt"), String) == "lower more" && read(B("/a.txt"), String) == "lower" && read(D("/a.txt"), String) == "lower more"
+        write(C("/dir/sub/z"), "Z")
+        @test read(C("/dir/sub/z"), String) == "Z" && read(B("/dir/sub/z"), String) == "z"
+        rm(C("/b.txt"))
+        @test !ispath(C("/b.txt")) && isfile(B("/b.txt")) && isfile(D("/.wh.b.txt")) && "b.txt" ∉ names(C("/")) && ".wh.b.txt" ∉ names(C("/"))
+        @test errno(() -> read(C("/b.txt"))) == Libc.ENOENT && !ispath(stat(C("/.wh.b.txt")))
+        write(C("/b.txt"), "again")
+        @test read(C("/b.txt"), String) == "again" && !ispath(D("/.wh.b.txt"))
+        @test errno(() -> rm(C("/dir"))) == Libc.ENOTEMPTY
+        rm(C("/dir"); recursive = true)
+        @test !ispath(C("/dir")) && isdir(B("/dir")) && errno(() -> read(C("/dir/y"))) == Libc.ENOENT
+        mkdir(C("/dir"))
+        @test isdir(C("/dir")) && isempty(names(C("/dir"))) && !ispath(C("/dir/y"))
+        write(C("/dir/fresh"), "f")
+        @test names(C("/dir")) == ["fresh"]
+        Base.rename(C("/a.txt"), C("/renamed.txt"))
+        @test read(C("/renamed.txt"), String) == "lower more" && !ispath(C("/a.txt")) && isfile(B("/a.txt"))
+        @test errno(() -> Base.rename(C("/clash"), C("/moved"))) == Libc.EXDEV
+        mv(C("/clash"), C("/moved"))
+        @test read(C("/moved/inner"), String) == "hidden" && !ispath(C("/clash")) && isdir(B("/clash"))
+        Base.rename(C("/moved"), C("/moved2"))
+        @test names(C("/moved2")) == ["inner"] && !ispath(C("/moved"))
+        symlink("renamed.txt", C("/sym")); hardlink(C("/b.txt"), C("/hard")); touch(C("/touched")); mkdir(C("/moved2/made"))
+        @test read(C("/sym"), String) == "lower more" && read(C("/hard"), String) == "again" && isfile(C("/touched")) && isdir(C("/moved2/made"))
+        @test errno(() -> mkdir(C("/dir"))) == errno(() -> symlink("x", C("/sym"))) == Libc.EEXIST
+        @test errno(() -> mkdir(C("/absent/dir"))) == errno(() -> write(C("/absent/file"), "x")) == Libc.ENOENT
+        @test errno(() -> rm(C("/"))) == Libc.EBUSY
+        @test names(C("/")) == ["b.txt", "dir", "hard", "moved2", "new.txt", "renamed.txt", "sym", "touched"]
+        @test names(B("/")) == ["a.txt", "b.txt", "clash", "dir"] && read(B("/dir/x"), String) == "lx"
+    end
+    exercise(Paths.ReadOnlyFilesystem(lower), Paths.MemoryFilesystem())
+    POSIX && mktempdir() do d
+        mkdir(joinpath(d, "delta"))
+        exercise(Paths.ReadOnlyFilesystem(lower), Paths.JailedFilesystem(parse(Paths.LocalFilepath, joinpath(d, "delta"))))
+        @test isfile(joinpath(d, "delta", ".wh.a.txt")) && isfile(joinpath(d, "delta", "dir", ".wh..wh..opq"))
+    end
+    first = populated("/a" => "1", "/b" => "1", "/dir/x" => "1", "/dir/keep" => "1", "/gone/inner" => "1")
+    second = populated("/.wh.b" => "", "/c" => "2", "/dir/y" => "2", "/dir/.wh.x" => "", "/.wh.gone" => "")
+    third = populated("/dir/.wh..wh..opq" => "", "/dir/z" => "3", "/gone/back" => "3", "/gone/.wh..wh..opq" => "")
+    image = foldl(Paths.CopyOnWriteFilesystem, map(Paths.ReadOnlyFilesystem, (first, second, third)))
+    I(s) = Paths.FilePath(image, P(s))
+    @test isreadonly(image) && names(I("/")) == ["a", "c", "dir", "gone"] && names(I("/dir")) == ["z"] && names(I("/gone")) == ["back"]
+    @test read(I("/a"), String) == "1" && read(I("/c"), String) == "2" && errno(() -> read(I("/b"))) == Libc.ENOENT
+    @test errno(() -> write(I("/a"), "x")) == Libc.EROFS
+    view = Paths.CopyOnWriteFilesystem(image, Paths.MemoryFilesystem())
+    write(Paths.FilePath(view, P("/dir/z")), "changed"); rm(Paths.FilePath(view, P("/gone")); recursive = true)
+    @test read(Paths.FilePath(view, P("/dir/z")), String) == "changed" && read(I("/dir/z"), String) == "3" && names(Paths.FilePath(view, P("/"))) == ["a", "c", "dir"]
+    overlay = Paths.OverlayFilesystem(Paths.MemoryFilesystem(), upper, lower)
+    @test overlay isa Paths.OverlayFilesystem && overlay isa Paths.CopyOnWriteFilesystem && overlay.base isa Paths.MergedFilesystem
+    write(Paths.FilePath(overlay, P("/dir/x")), "top")
+    @test read(Paths.FilePath(overlay, P("/dir/x")), String) == "top" && read(M("/dir/x"), String) == "ux" && read(Paths.FilePath(overlay, P("/link/y")), String) == "ly"
+end
+
+@testset "metadata, and creating without replacing" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    permissions(path) = filemode(path) & 0o777
+    function exercise(root)
+        write(p"$root/f", "content"); mkdir(p"$root/d")
+        @test chmod(p"$root/f", 0o640) == p"$root/f" && permissions(p"$root/f") == 0o640
+        hdl, dir = handle(p"$root/f"), handle(p"$root/d")
+        chmod(hdl, 0o600); chmod(dir, P("../f"), 0o604)
+        @test permissions(p"$root/f") == 0o604 && isfile(p"$root/f")
+        chmod(p"$root/d", 0o700)
+        @test permissions(p"$root/d") == 0o700 && isdir(p"$root/d")
+        @test Paths.utime(p"$root/f", 1000, 2000.5) == p"$root/f" && mtime(p"$root/f") == 2000.5
+        Paths.utime(hdl, 1, 3000.25)
+        @test mtime(hdl) == 3000.25
+        @test truncate(p"$root/f", 3) == p"$root/f" && read(p"$root/f", String) == "con"
+        truncate(hdl, 5)
+        @test read(p"$root/f") == [codeunits("con"); 0x00; 0x00] && permissions(p"$root/f") == 0o604
+        foreach(close, (hdl, dir))
+        @test errno(() -> chmod(p"$root/missing", 0o600)) == errno(() -> Paths.utime(p"$root/missing", 1, 1)) == Libc.ENOENT
+        @test errno(() -> truncate(p"$root/missing", 0)) == Libc.ENOENT && errno(() -> truncate(p"$root/d", 0)) == Libc.EISDIR
+        open(io -> write(io, "x"), p"$root/private"; write = true, create = true, mode = 0o600)
+        @test permissions(p"$root/private") == 0o600
+        @test errno(() -> open(p"$root/private"; write = true, create = true, exclusive = true)) == Libc.EEXIST
+        open(io -> write(io, "new"), p"$root/fresh"; write = true, create = true, exclusive = true)
+        @test read(p"$root/fresh", String) == "new" && read(p"$root/private", String) == "x"
+        @test errno(() -> Base.rename(p"$root/fresh", p"$root/private"; replace = false)) == Libc.EEXIST
+        @test Base.rename(p"$root/fresh", p"$root/renamed"; replace = false) == p"$root/renamed" && read(p"$root/private", String) == "x"
+        @test_throws ArgumentError mv(p"$root/renamed", p"$root/private")
+        mv(p"$root/renamed", p"$root/private"; force = true)
+        @test read(p"$root/private", String) == "new"
+        write(p"$root/script", "#!/bin/sh"); chmod(p"$root/script", 0o750)
+        elsewhere = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+        cp(p"$root/script", p"$elsewhere/script"); cp(p"$elsewhere/script", p"$root/back")
+        @test permissions(p"$elsewhere/script") == permissions(p"$root/back") == 0o750
+    end
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    exercise(mem)
+    chmod(p"$mem/f", 0o400)
+    @test read(p"$mem/f", String) == "con\0\0" && errno(() -> write(p"$mem/f", "x")) == errno(() -> open(handle(p"$mem/f"); append = true)) == Libc.EACCES
+    chmod(p"$mem/f", 0o200)
+    @test errno(() -> read(p"$mem/f")) == Libc.EACCES && write(p"$mem/f", "ok") == 2
+    @test errno(() -> chown(p"$mem/f", 0, 0)) == Libc.EOPNOTSUPP
+    readonly = Paths.FilePath(Paths.ReadOnlyFilesystem(Paths.filesystem(mem)), P("/"))
+    @test errno(() -> chmod(p"$readonly/f", 0o600)) == errno(() -> Paths.utime(p"$readonly/f", 1, 1)) == errno(() -> truncate(p"$readonly/f", 0)) == Libc.EROFS
+    @test errno(() -> chmod(handle(p"$readonly/f"), 0o600)) == Libc.EROFS && permissions(p"$mem/f") == 0o200
+    exercise(Paths.FilePath(Paths.JailedFilesystem(p"$mem/d"), P("/")))
+    base = Paths.MemoryFilesystem()
+    write(Paths.FilePath(base, P("/below")), "b")
+    exercise(Paths.FilePath(Paths.CopyOnWriteFilesystem(Paths.ReadOnlyFilesystem(base), Paths.MemoryFilesystem()), P("/")))
+    cow = Paths.CopyOnWriteFilesystem(Paths.ReadOnlyFilesystem(base), Paths.MemoryFilesystem())
+    chmod(Paths.FilePath(cow, P("/below")), 0o600); truncate(Paths.FilePath(cow, P("/below")), 0)
+    @test permissions(Paths.FilePath(cow, P("/below"))) == 0o600 && permissions(Paths.FilePath(base, P("/below"))) == 0o664
+    @test isempty(read(Paths.FilePath(cow, P("/below")))) && read(Paths.FilePath(base, P("/below")), String) == "b"
+    POSIX && mktempdir() do d
+        root = parse(Paths.LocalFilepath, d)
+        exercise(root)
+        @test chown(p"$root/f", -1, -1) == p"$root/f" && isnothing(chown(handle(p"$root/f"), -1, -1))
+        mkdir(p"$root/jail")
+        exercise(Paths.FilePath(Paths.JailedFilesystem(p"$root/jail"), P("/")))
     end
 end
 

@@ -8,7 +8,7 @@ public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, Fil
 
 public filesystem, children, copyfile, utime # the interface functions that are not from `Base`
 
-public ReadOnlyFilesystem, JailedFilesystem
+public ReadOnlyFilesystem, JailedFilesystem, MergedFilesystem, CopyOnWriteFilesystem, OverlayFilesystem
 
 public LocalFilepath, MemoryFilesystem, MemoryFilepath # public so that the `FilePath` aliases are shown by name
 
@@ -26,6 +26,9 @@ include("filesystems/memory.jl")
 include("filesystems/layers/layer.jl")
 include("filesystems/layers/readonly.jl")
 include("filesystems/layers/jail.jl")
+include("filesystems/layers/union.jl")
+include("filesystems/layers/merged.jl")
+include("filesystems/layers/copyonwrite.jl")
 
 include("macro.jl")
 
