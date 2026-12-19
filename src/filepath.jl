@@ -80,8 +80,6 @@ for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(
     @eval $f(path::ActualPath; kwargs...) = $f(base(path), path.path; kwargs...)
 end
 
-Base.read(path::ActualPath) = open(read, path)
-Base.read(path::ActualPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
 # As in Base, a path that leads nowhere is not anything, where its `stat` is an error
 function trystat(statfn::F, located...) where {F}
@@ -103,9 +101,16 @@ end
 
 # Writing
 
-for f in (:mkdir, :touch, :rm)
+for f in (:mkdir, :mkpath, :touch)
     @eval Base.$f(path::ActualPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
 end
+
+function Base.rm(path::ActualPath; recursive::Bool = false)
+    if recursive removetree(base(path), path.path) else rm(base(path), path.path) end
+    path
+end
+
+Base.readdir(path::ActualPath) = sort!([String(basename(entry)) for entry in something(children(path), ())])
 
 Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src), src.path, base(dst), dst.path; kwargs...); dst)
 Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)

@@ -352,6 +352,7 @@ function Base.touch(base::LocalBase, path::PlatformPath)
 end
 
 Base.rm(base::LocalBase, path::PlatformPath; recursive::Bool = false) = removeat(dirfd(base), path, recursive)
+removetree(base::LocalBase, path::PlatformPath) = removeat(dirfd(base), path, true)
 
 function removeat(dirfd::RawFD, name, recursive::Bool)
     iszero(@ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return

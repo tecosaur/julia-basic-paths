@@ -79,6 +79,9 @@ filemode, filesize, mtime, ctime, uperm, gperm, operm,
 issetuid, issetgid, issticky
 ```
 
+as do `isreadable`, `iswritable` and `isexecutable`, which are read from the
+permissions of the owner unless the filesystem can ask what is in fact allowed.
+
 ### Creating
 
 ```julia
@@ -87,9 +90,11 @@ mkdir(base, path; mode)
 rm(base, path; recursive)
 ```
 
-From these come `write` and `cp`. This is as much as many stores allow: files
-written and removed whole. A filesystem with a cheaper way to copy a file within
-itself than through `open` also implements [`copyfile`](@ref).
+From these come `write`, `cp`, `mkpath` and the removal of a whole directory.
+This is as much as many stores allow: files written and removed whole. A
+filesystem with a cheaper way than through these to copy a file within itself,
+or to remove a directory and all within it, also implements [`copyfile`](@ref)
+or `removetree`.
 
 ### Modifying
 
@@ -189,13 +194,52 @@ unsupported(operation::String, base::FilesystemBase, path) =
 Base.isopen(::AbstractFileHandle) = true
 Base.close(::AbstractFileHandle) = nothing
 
-Base.read(hdl::AbstractFileHandle) = open(read, hdl)
-Base.read(hdl::AbstractFileHandle, ::Type{T}) where {T} = open(io -> read(io, T), hdl)
+
+for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
+    @eval Base.$f(hdl::AbstractFileHandle) = !iszero(uperm(stat(hdl)) & $bit)
+    @eval Base.$f(base::FilesystemBase, path::AbstractPath) = (st = trystat(stat, base, path); !isnothing(st) && !iszero(uperm(st) & $bit))
+end
+
+Base.close(::AbstractFilesystem) = nothing
 
 # Creating and modifying
 
 for f in (:mkdir, :touch, :rm)
     @eval Base.$f(base::FilesystemBase, path::AbstractPath; kwargs...) = unsupported($(string(f)), base, path)
+end
+
+"""
+    removetree(base, path)
+
+Remove what is at `path` from `base`, with all that is within it if it is a
+directory. A symbolic link is itself removed, and not followed.
+
+!!! note
+     Part of the [`AbstractFilesystem`](@ref) interface.
+"""
+function removetree(base::FilesystemBase, path::P) where {P <: AbstractPath}
+    if isdir(lstat(base, path))
+        dir = handle(base, path)
+        try
+            foreach(name -> removetree(dir, P(name)), [String(basename(entry)) for entry in children(dir)])
+        finally
+            close(dir)
+        end
+    end
+    rm(base, path)
+end
+
+function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0o777)
+    st = trystat(stat, base, path)
+    isnothing(st) || return
+    above = parent(path)
+    isnothing(above) || mkpath(base, above; mode)
+    try
+        mkdir(base, path; mode)
+    catch err # made by another in the meantime
+        err isa SystemError && err.errnum == Libc.EEXIST && isdir(stat(base, path)) || rethrow()
+    end
+    nothing
 end
 
 Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath; kwargs...) = unsupported("rename", base, path)
@@ -286,6 +330,9 @@ function children end
 Abstract type for paths that can be resolved to file handles.
 """
 const Path = AbstractResolvable{<:AbstractFileHandle}
+
+Base.read(path::Path) = open(read, path)
+Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
 # Path: mapreduce
 

@@ -245,9 +245,7 @@ end
 
 # There are no users, so access is the owner's
 for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
-    @eval Base.$f(resource::Union{MemoryFileHandle, MemoryDirEntry}) = !iszero(uperm(stat(resource)) & $bit)
-    @eval Base.$f(base::MemoryBase, path::PosixPath) =
-        (st = trystat(stat, base, path); !isnothing(st) && !iszero(uperm(st) & $bit))
+    @eval Base.$f(entry::MemoryDirEntry) = !iszero(uperm(stat(entry)) & $bit)
 end
 
 # File content
@@ -382,6 +380,8 @@ function Base.touch(base::MemoryBase, path::PosixPath)
     end
     nothing
 end
+
+removetree(base::MemoryBase, path::PosixPath) = rm(base, path; recursive = true)
 
 function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
     fs, start = origin(base, path)
