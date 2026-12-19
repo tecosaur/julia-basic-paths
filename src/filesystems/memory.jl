@@ -173,8 +173,8 @@ function locate(base::MemoryBase, path::PosixPath, followlink::Bool = true)
     end
 end
 
-handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = false) =
-    MemoryFileHandle(first(origin(base, path)), locate(base, path), true)
+handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
+    MemoryFileHandle(first(origin(base, path)), locate(base, path, follow), true)
 
 # Directory entries
 
@@ -327,7 +327,7 @@ modified!(fs::MemoryFilesystem, inode::UInt) = haskey(fs.mtimes, inode) && (fs.m
 function openio(fs::MemoryFilesystem, node::UInt, opts::NamedTuple)
     @lock fs.lock begin
         haskey(fs.dirs, live(fs, node)) && throw(SystemError("open", Libc.EISDIR))
-        ino = fs.files[node]
+        ino = get(() -> throw(SystemError("open", Libc.ELOOP)), fs.files, node) # a symbolic link, unfollowed
         content = fs.inodes[ino]
         opts.truncate && (empty!(content); modified!(fs, ino))
         MemoryFileIO(fs, ino, content, opts.read, opts.write, opts.append, 0, true)
@@ -430,10 +430,11 @@ function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
     nothing
 end
 
-function Base.readlink(base::MemoryBase, path::PosixPath)
-    fs, node = first(origin(base, path)), locate(base, path, false)
-    @lock fs.lock String(get(() -> throw(SystemError("readlink", Libc.EINVAL)), fs.symlinks, node))
-end
+Base.readlink(base::MemoryBase, path::PosixPath) = linktarget(first(origin(base, path)), locate(base, path, false))
+Base.readlink(hdl::MemoryFileHandle) = (checkopen(hdl); linktarget(hdl.fs, hdl.node))
+
+linktarget(fs::MemoryFilesystem, node::UInt) =
+    @lock fs.lock String(get(() -> throw(SystemError("readlink", Libc.EINVAL)), fs.symlinks, live(fs, node)))
 
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
     (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)

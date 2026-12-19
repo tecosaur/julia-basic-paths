@@ -77,3 +77,24 @@ function kernelcopy(from::RawFD, to::RawFD)
     end
     iszero(copied)
 end
+
+const SYS_OPENAT2 = 437
+const RESOLVE_IN_ROOT = 0x10
+const OPENAT2_AVAILABLE = Ref(true)
+
+struct OpenHow
+    flags::UInt64
+    mode::UInt64
+    resolve::UInt64
+end
+
+function openinroot(root::LocalFileHandle, path::String)
+    OPENAT2_AVAILABLE[] || return
+    flags = O_PATH | JL_O_CLOEXEC
+    fd = @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, Ref(OpenHow(flags, 0, RESOLVE_IN_ROOT))::Ref{OpenHow},
+                        sizeof(OpenHow)::Csize_t)::Clong
+    fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), flags, true))
+    Libc.errno() in (Libc.ENOSYS, Libc.EPERM) || throw(SystemError("openat2", Libc.errno(), path))
+    OPENAT2_AVAILABLE[] = false # before Linux 5.6, or refused by a sandbox
+    nothing
+end

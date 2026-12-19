@@ -89,6 +89,9 @@ function joinname(dir::LocalFilepath, name::AbstractString)
     LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
 end
 
+# How the system can resolve `path` with `root` as its root, if it can
+openinroot(::LocalFileHandle, ::AbstractString) = nothing
+
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()
     include("windows.jl")

@@ -46,7 +46,7 @@ An operation that a filesystem does not implement throws a `SystemError`:
 ### Reading
 
 ```julia
-handle(base, path; read, write) :: AbstractFileHandle
+handle(base, path; read, write, follow) :: AbstractFileHandle
 stat(base, path)                :: StatStruct
 open(base, path; lock, read)    :: IO
 children(base, path)            :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
@@ -109,6 +109,9 @@ symlink(target, base, path)
 readlink(base, path) :: String
 hardlink(base, path, tobase, topath)
 ```
+
+A handle taken with `follow = false` refers to a symbolic link itself where
+`path` leads to one, and implements `readlink`.
 
 From these comes `islink`. Without them, `lstat` is `stat`.
 
@@ -210,6 +213,7 @@ Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
 
 Base.symlink(::AbstractString, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
 Base.readlink(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
+Base.readlink(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
 Base.hardlink(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", base, path)
 
 """

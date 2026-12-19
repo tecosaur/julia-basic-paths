@@ -72,6 +72,8 @@ const ActualPath = Union{FilePath, RelativePath}
 base(path::FilePath) = path.fs
 base(path::RelativePath) = path.parent
 
+Base.basename(path::RelativePath) = basename(path.path)
+
 # Reading
 
 for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
@@ -180,7 +182,8 @@ it, for filesystems that have no other way to refer to one.
 A filesystem that names `PathHandle{F, P}` as its handle type implements each
 operation for itself and a `P` only. `handle` then performs no lookup, every
 operation on a `PathHandle` is that operation on its `fs` and `path`, and every
-operation from one joins the relative path onto its own.
+operation from one joins the relative path onto its own. One taken without
+following (`follow = false`) gives the `lstat` of its path as its `stat`.
 
 # Examples
 
@@ -193,16 +196,21 @@ end
 struct PathHandle{F, P <: PlainPath{Unhandleable}} <: AbstractFileHandle{F, PathHandle{F, P}}
     fs::F
     path::P
+    follow::Bool
 end
+
+PathHandle(fs, path) = PathHandle(fs, path, true)
 
 filesystem(hdl::PathHandle) = hdl.fs
 
-handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false) where {F, P <: PlainPath{Unhandleable}} =
-    PathHandle(fs, path)
+handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false, follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
+    PathHandle(fs, path, follow)
 
-for f in (:children, :(Base.stat), :(Base.lstat), :(Base.open))
+for f in (:children, :(Base.lstat), :(Base.readlink), :(Base.open))
     @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
 end
+
+Base.stat(hdl::PathHandle) = if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end
 
 for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
           :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))

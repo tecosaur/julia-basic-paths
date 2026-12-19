@@ -1,4 +1,4 @@
-using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC
+using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
 # and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handleaccess` and `kernelcopy`.
@@ -28,8 +28,8 @@ dirfd(hdl::LocalFileHandle) = (checkopen(hdl); hdl.fd)
 accessflags(read::Bool, write::Bool) =
     if read && write JL_O_RDWR elseif write JL_O_WRONLY elseif read JL_O_RDONLY else O_PATH end
 
-handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false) =
-    openat(dirfd(base), path, accessflags(read, write))
+handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
+    openat(dirfd(base), path, accessflags(read, write) | if follow 0 else JL_O_NOFOLLOW end)
 
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
@@ -382,11 +382,14 @@ Base.lstat(base::LocalBase, path::PlatformPath) = statat(dirfd(base), path, AT_S
 Base.symlink(target::AbstractString, base::LocalBase, path::PlatformPath) =
     checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
-function Base.readlink(base::LocalBase, path::PlatformPath)
-    dir, target = dirfd(base), Vector{UInt8}(undef, 256)
+Base.readlink(base::LocalBase, path::PlatformPath) = readlinkat(dirfd(base), path)
+Base.readlink(hdl::LocalFileHandle) = readlinkat(dirfd(hdl), "")
+
+function readlinkat(dirfd::RawFD, name)
+    target = Vector{UInt8}(undef, 256)
     while true
-        n = @ccall readlinkat(dir::RawFD, path::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
-        n < 0 && failed("readlink", path)
+        n = @ccall readlinkat(dirfd::RawFD, name::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
+        n < 0 && failed("readlink", name)
         n < length(target) && return String(resize!(target, n))
         resize!(target, 2 * length(target)) # possibly truncated
     end

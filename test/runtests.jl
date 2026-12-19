@@ -622,6 +622,11 @@ end
         @test readlink(at("d", "link")) == readlink(beneath("link")) == "f.txt"
         @test errno(() -> readlink(at("d", "f.txt"))) == Libc.EINVAL
         @test errno(() -> readlink(at("missing"))) == Libc.ENOENT
+        link, followed = handle(at("d", "link"); follow = false), handle(at("d", "link"))
+        @test islink(stat(link)) && readlink(link) == "f.txt" && isfile(stat(followed)) && read(followed, String) == "one"
+        @test errno(() -> open(link)) == Libc.ELOOP && isnothing(Paths.children(link))
+        @test isfile(stat(handle(dir, P("f.txt"); follow = false)))
+        foreach(close, (link, followed))
         hardlink(at("d", "f.txt"), beneath("hard"))
         @test stat(at("d", "hard")).inode == stat(at("d", "f.txt")).inode
         @test stat(at("d", "hard")).nlink == 2
