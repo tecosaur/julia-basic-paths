@@ -33,6 +33,8 @@ include("filesystems/layers/copyonwrite.jl")
 include("filesystems/layers/filtered.jl")
 include("filesystems/layers/cached.jl")
 
+include("filesystems/ext/tar.jl")
+
 include("macro.jl")
 
 end

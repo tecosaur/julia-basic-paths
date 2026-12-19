@@ -1014,6 +1014,62 @@ end
     @test read(Paths.FilePath(overlay, P("/dir/x")), String) == "top" && read(M("/dir/x"), String) == "ux" && read(Paths.FilePath(overlay, P("/link/y")), String) == "ly"
 end
 
+isnothing(Sys.which("tar")) || @testset "tar archives" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
+    long = "a-directory-with-quite-a-long-name/" ^ 4 * "and-a-file-whose-name-is-long-enough-to-need-more-than-the-header-has-room-for.txt"
+    function archived(populate, format)
+        mktempdir() do dir
+            mkdir(joinpath(dir, "tree"))
+            populate(joinpath(dir, "tree"))
+            run(`tar --format=$format -C $(joinpath(dir, "tree")) -cf $(joinpath(dir, "archive.tar")) .`)
+            IOBuffer(read(joinpath(dir, "archive.tar")))
+        end
+    end
+    gnu = if occursin("GNU", read(`tar --version`, String)) "gnu" else "gnutar" end # as bsdtar calls it
+    for format in (gnu, "pax", "ustar")
+        io = archived(format) do tree
+            write(joinpath(tree, "top.txt"), "top"); mkpath(joinpath(tree, "d", "e")); write(joinpath(tree, "d", "e", "deep.bin"), 0x00:0xff)
+            write(joinpath(tree, "run.sh"), "#!/bin/sh"); chmod(joinpath(tree, "run.sh"), 0o755); mkdir(joinpath(tree, "empty"))
+            symlink("d/e", joinpath(tree, "short")); symlink("../top.txt", joinpath(tree, "d", "up")); symlink("/d/e/deep.bin", joinpath(tree, "abs"))
+            hardlink(joinpath(tree, "top.txt"), joinpath(tree, "hard.txt"))
+            format == "ustar" || (mkpath(dirname(joinpath(tree, long))); write(joinpath(tree, long), "long"))
+        end
+        fs = Paths.TarFilesystem(io)
+        T(s) = Paths.FilePath(fs, P(s))
+        @test fs isa Paths.TarFilesystem && isreadonly(fs) && isdir(T("/")) && T("/") isa Path
+        @test setdiff(names(T("/")), ["a-directory-with-quite-a-long-name"]) == ["abs", "d", "empty", "hard.txt", "run.sh", "short", "top.txt"]
+        @test read(T("/top.txt"), String) == read(T("/hard.txt"), String) == read(T("/d/up"), String) == "top"
+        @test read(T("/d/e/deep.bin")) == read(T("/short/deep.bin")) == read(T("/abs")) == 0x00:0xff
+        @test isdir(T("/d/e")) && isdir(T("/short")) && islink(T("/short")) && readlink(T("/short")) == "d/e" && names(T("/short")) == ["deep.bin"]
+        @test isempty(names(T("/empty"))) && isnothing(Paths.children(T("/top.txt"))) && filesize(T("/d/e/deep.bin")) == 256
+        @test (Sys.iswindows() || filemode(T("/run.sh")) & 0o777 == 0o755) && isfile(T("/run.sh")) && mtime(T("/top.txt")) > 1.0e9 # Windows has no executable bit to archive
+        format == "ustar" || @test read(T("/" * long), String) == "long"
+        @test errno(() -> read(T("/missing"))) == Libc.ENOENT && errno(() -> open(T("/d"))) == Libc.EISDIR
+        @test errno(() -> write(T("/new"), "x")) == errno(() -> mkdir(T("/dir"))) == errno(() -> rm(T("/top.txt"))) == Libc.EROFS
+        @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, T("/")) >= 3 + 3 + 256 + 9
+        mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+        cp(T("/d"), p"$mem/d")
+        @test read(p"$mem/d/e/deep.bin") == 0x00:0xff && readlink(p"$mem/d/up") == "../top.txt"
+    end
+    layers = map((
+        tree -> (write(joinpath(tree, "a"), "1"); write(joinpath(tree, "b"), "1"); mkdir(joinpath(tree, "dir")); write(joinpath(tree, "dir", "x"), "1")),
+        tree -> (touch(joinpath(tree, ".wh.b")); write(joinpath(tree, "c"), "2"); mkdir(joinpath(tree, "dir")); write(joinpath(tree, "dir", "y"), "2")),
+        tree -> (mkdir(joinpath(tree, "dir")); touch(joinpath(tree, "dir", ".wh..wh..opq")); write(joinpath(tree, "dir", "z"), "3"); symlink("dir/z", joinpath(tree, "latest"))),
+    )) do populate
+        Paths.TarArchive(archived(populate, gnu))
+    end
+    image = foldl(Paths.CopyOnWriteFilesystem, layers)
+    I(s) = Paths.FilePath(image, P(s))
+    @test isreadonly(image) && names(I("/")) == ["a", "c", "dir", "latest"] && names(I("/dir")) == ["z"]
+    @test read(I("/a"), String) == "1" && read(I("/latest"), String) == "3" && errno(() -> read(I("/b"))) == Libc.ENOENT
+    container = Paths.CopyOnWriteFilesystem(image, Paths.MemoryFilesystem())
+    R(s) = Paths.FilePath(container, P(s))
+    write(R("/dir/z"), "changed"); rm(R("/a")); write(R("/dir/new"), "n")
+    @test read(R("/latest"), String) == "changed" && names(R("/")) == ["c", "dir", "latest"] && names(R("/dir")) == ["new", "z"]
+    @test read(I("/latest"), String) == "3" && read(I("/a"), String) == "1"
+end
+
 @testset "metadata, and creating without replacing" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     permissions(path) = filemode(path) & 0o777
@@ -1115,6 +1171,47 @@ struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandl
 end
 
 Base.rm(base::Paths.LayerBase{<:PlainRemovals}, path::Paths.AbstractPath) = rm(Paths.inner(base), path)
+
+@testset "operations that come from the rest" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    function exercise(root)
+        @test mkpath(p"$root/a/b/c") == p"$root/a/b/c" && isdir(p"$root/a/b/c") && mkpath(p"$root/a/b") == p"$root/a/b"
+        write(p"$root/a/file", "x"); write(p"$root/a/b/c/deep", "y"); symlink("b", p"$root/a/link")
+        @test errno(() -> mkpath(p"$root/a/file/under")) in (Libc.ENOTDIR, Libc.EEXIST)
+        @test readdir(p"$root/a") == ["b", "file", "link"] && readdir(p"$root/a/link") == ["c"] && isempty(readdir(p"$root/a/file"))
+        dir = handle(p"$root/a")
+        mkpath(Paths.RelativePath(dir, P("x/y")))
+        @test readdir(Paths.RelativePath(dir, P("x"))) == ["y"] && isreadable(p"$root/a/file") && !isreadable(p"$root/a/missing")
+        @test errno(() -> rm(p"$root/a")) == Libc.ENOTEMPTY
+        rm(p"$root/a/link"; recursive = true)
+        @test isdir(p"$root/a/b/c") && rm(p"$root/a"; recursive = true) == p"$root/a" && !ispath(p"$root/a")
+        close(dir)
+    end
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    exercise(mem)
+    exercise(Paths.FilePath(PlainRemovals(Paths.filesystem(mem)), P("/")))
+    mkdir(p"$mem/jail")
+    exercise(Paths.FilePath(Paths.JailedFilesystem(p"$mem/jail"), P("/")))
+    exercise(Paths.FilePath(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), PlainRemovals(Paths.MemoryFilesystem())), P("/")))
+    POSIX && mktempdir() do d
+        exercise(parse(Paths.LocalFilepath, d))
+    end
+    objects = KeyValueFilesystem(Dict("readme.md" => "hello", "src/a.jl" => "1 + 1"))
+    @test isreadable(Paths.FilePath(objects, P("/readme.md"))) && !isexecutable(Paths.FilePath(objects, P("/readme.md"))) && readdir(Paths.FilePath(objects, P("/"))) == ["readme.md", "src"]
+    @test isreadable(handle(Paths.FilePath(objects, P("/src/a.jl")))) && isnothing(close(objects))
+    isnothing(Sys.which("tar")) || mktempdir() do d
+        write(joinpath(d, "f"), "x")
+        run(`tar -C $d -cf $(joinpath(d, "a.tar")) f`)
+        io = open(joinpath(d, "a.tar"))
+        fs = Paths.TarFilesystem(io)
+        @test read(Paths.FilePath(fs, P("/f")), String) == "x" && isopen(io)
+        close(fs)
+        @test !isopen(io)
+    end
+    jail = Paths.JailedFilesystem(p"$mem/jail")
+    close(jail)
+    @test !isopen(jail.root)
+end
 
 if Sys.iswindows()
 
