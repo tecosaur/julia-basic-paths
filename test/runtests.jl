@@ -1132,6 +1132,57 @@ end
     end
 end
 
+@testset "snapshots, whose handles are hashes" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    mkdir(p"$mem/src"); mkdir(p"$mem/src/deep"); write(p"$mem/src/a.jl", "same"); write(p"$mem/src/deep/b.jl", "same"); write(p"$mem/readme", "read me")
+    write(p"$mem/run", "#!"); chmod(p"$mem/run", 0o755); symlink("src/deep", p"$mem/short"); symlink("../a.jl", p"$mem/src/deep/up"); mkdir(p"$mem/other"); write(p"$mem/other/c", "c")
+    store = Paths.ObjectStore()
+    fs = Paths.SnapshotFilesystem(store, mem)
+    S(s) = Paths.FilePath(fs, P(s))
+    @test isreadonly(fs) && isdir(S("/")) && names(S("/")) == ["other", "readme", "run", "short", "src"] && length(store.blobs) == 6
+    @test read(S("/src/a.jl"), String) == read(S("/short/b.jl"), String) == read(S("/src/deep/up"), String) == read(S("/src/deep/../a.jl"), String) == "same"
+    @test handle(S("/src/a.jl")) === handle(S("/src/deep/b.jl")) && handle(S("/src/a.jl")) isa Paths.ObjectHandle
+    @test islink(S("/short")) && readlink(S("/short")) == "src/deep" && isdir(S("/short")) && names(S("/short")) == ["b.jl", "up"]
+    @test filemode(S("/run")) & 0o777 == 0o755 && filemode(S("/readme")) & 0o777 == 0o644 && mtime(S("/readme")) == 0 && filesize(S("/readme")) == 7
+    deep = handle(S("/src/deep"))
+    @test read(Paths.RelativePath(deep, P("b.jl")), String) == "same" && errno(() -> read(Paths.RelativePath(deep, P("../a.jl")))) == Libc.EXDEV
+    @test errno(() -> read(Paths.RelativePath(deep, P("up")))) == Libc.EXDEV && read(Paths.RelativePath(handle(S("/src")), P("deep/up")), String) == "same"
+    @test errno(() -> read(S("/missing"))) == Libc.ENOENT && errno(() -> read(S("/readme/x"))) == Libc.ENOTDIR && errno(() -> open(S("/src"))) == Libc.EISDIR
+    @test errno(() -> write(S("/new"), "x")) == errno(() -> rm(S("/readme"))) == Libc.EROFS && read(S("/../readme"), String) == "read me"
+    @test mapreducepath(_ -> 1, +, S("/")) == 11
+    write(p"$mem/readme", "changed"); rm(p"$mem/run")
+    later = Paths.SnapshotFilesystem(store, mem)
+    @test read(Paths.FilePath(later, P("/readme")), String) == "changed" && read(S("/readme"), String) == "read me" && isfile(S("/run"))
+    @test handle(Paths.FilePath(later, P("/src"))).id == handle(S("/src")).id && later.root != fs.root && length(store.blobs) == 7
+    out = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    cp(S("/src"), p"$out/src")
+    @test read(p"$out/src/deep/b.jl", String) == "same" && readlink(p"$out/src/deep/up") == "../a.jl"
+end
+
+@testset "what an operation costs in calls" begin
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    dir = p"$mem/top"
+    mkdir(dir)
+    for level in 1:4
+        dir = joinpath(dir, P("level$level"))
+        mkdir(dir)
+        foreach(n -> write(joinpath(dir, P("file$n")), "x"), 1:5)
+    end
+    fs = Paths.CountingFilesystem(Paths.filesystem(mem))
+    fromroot() = sum((count for ((_, root), count) in fs.calls if root); init = 0)
+    total() = sum(values(fs.calls); init = 0)
+    @test mapreducepath(_ -> 1, +, Paths.FilePath(fs, P("/top"))) == 25 && fromroot() == 1 && total() <= 25
+    empty!(fs.calls)
+    out = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    cp(Paths.FilePath(fs, P("/top")), p"$out/copy")
+    @test read(p"$out/copy/level1/level2/level3/level4/file5", String) == "x"
+    @test fromroot() == 2 && total() <= 3 * 25 && get(fs.calls, (:open, false), 0) == 20
+    empty!(fs.calls)
+    @test read(Paths.FilePath(fs, P("/top/level1/file1")), String) == "x" && fs.calls == Dict((:open, true) => 1)
+end
+
 @testset "a layer that leaves out what is ignored" begin
     mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     for dir in ("build", "src", "src/build", "src/gen", "docs", "docs/out", "logs")
@@ -1163,6 +1214,25 @@ end
     @test isfile(p"$mem/docs/moved.o") && "moved.o" ∉ names(F("/docs"))
     other = Paths.FilteredFilesystem(Paths.filesystem(mem); ignorefile = ".ignore")
     @test "a.o" in names(Paths.FilePath(other, P("/"))) && "build" in names(Paths.FilePath(other, P("/")))
+end
+
+@testset "a layer that keeps copies of what is read" begin
+    mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    mkdir(p"$mem/d"); write(p"$mem/d/f", "first")
+    source = Paths.CountingFilesystem(Paths.filesystem(mem))
+    copies = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    fs = Paths.CachedFilesystem(source, copies)
+    C(s) = Paths.FilePath(fs, P(s))
+    opens() = get(source.calls, (:open, true), 0) + get(source.calls, (:open, false), 0)
+    @test read(C("/d/f"), String) == read(C("/d/f"), String) == "first" && opens() == 1 && source.calls[(:stat, true)] == 2
+    hdl = handle(C("/d/f"))
+    @test read(hdl, String) == "first" && read(Paths.RelativePath(handle(C("/d")), P("f")), String) == "first" && opens() == 1
+    @test only(read(entry, String) for entry in Paths.children(C("/d"))) == "first" && opens() == 1
+    sleep(0.01); write(p"$mem/d/f", "second")
+    @test read(C("/d/f"), String) == "second" && read(hdl, String) == "second" && opens() == 2
+    write(C("/d/g"), "written through")
+    @test read(p"$mem/d/g", String) == "written through" && read(C("/d/g"), String) == "written through" && length(collect(Paths.children(copies))) == 2
+    @test isdir(C("/d")) && filesize(C("/d/f")) == 6
 end
 
 struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.LayerFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}

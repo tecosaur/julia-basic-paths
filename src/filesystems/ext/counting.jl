@@ -1,0 +1,44 @@
+"""
+    CountingFilesystem(fs::AbstractFilesystem) <: LayerFilesystem
+
+The filesystem `fs`, keeping count in `calls` of each operation asked of it, and
+of whether it was resolved from the root of the filesystem or from a handle.
+
+Where each operation is a round trip to somewhere far away, these are what an
+operation built on them costs.
+"""
+struct CountingFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle} <: LayerFilesystem{F, LayerHandle{CountingFilesystem{F, H}, H}}
+    fs::F
+    calls::Dict{Tuple{Symbol, Bool}, Int}
+    CountingFilesystem(fs::F) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}} = new{F, H}(fs, Dict())
+end
+
+const CountingBase = LayerBase{<:CountingFilesystem}
+const CountingResource = Union{LayerHandle{<:CountingFilesystem}, LayerEntry{<:CountingFilesystem}}
+
+function tally!(base, operation::Symbol)
+    key = (operation, base isa CountingFilesystem)
+    calls = filesystem(base).calls
+    calls[key] = get(calls, key, 0) + 1
+end
+
+for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm))
+    operation = QuoteNode(Symbol(last(split(string(f), '.'))))
+    @eval function $f(base::CountingBase, path::AbstractPath; kwargs...)
+        tally!(base, $operation)
+        @invoke $f(base::LayerBase, path::AbstractPath; kwargs...)
+    end
+end
+
+for f in (:children, :(Base.stat), :(Base.open))
+    operation = QuoteNode(Symbol(last(split(string(f), '.'))))
+    @eval function $f(resource::CountingResource; kwargs...)
+        tally!(resource, $operation)
+        @invoke $f(resource::Layered; kwargs...)
+    end
+end
+
+function Base.symlink(target::AbstractString, base::CountingBase, path::AbstractPath)
+    tally!(base, :symlink)
+    @invoke symlink(target::AbstractString, base::LayerBase, path::AbstractPath)
+end

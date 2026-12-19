@@ -34,6 +34,8 @@ include("filesystems/layers/filtered.jl")
 include("filesystems/layers/cached.jl")
 
 include("filesystems/ext/tar.jl")
+include("filesystems/ext/snapshot.jl")
+include("filesystems/ext/counting.jl")
 
 include("macro.jl")
 
