@@ -71,3 +71,10 @@ function kernelcopy(from::RawFD, to::RawFD)
     end
     iszero(copied)
 end
+
+renamenew(::RawFD, ::String, ::RawFD, ::String) = (Libc.errno(Libc.EOPNOTSUPP); Cint(-1)) # there is no `renameat2`
+
+handlechmod(fd::RawFD, mode::Integer) = @ccall fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall fchownat(fd::RawFD, ""::Cstring, owner::Cuint, group::Cuint, AT_EMPTY_PATH::Cint)::Cint
+handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) =
+    @ccall utimensat(fd::RawFD, ""::Cstring, times::Ref{NTuple{4, Clong}}, AT_EMPTY_PATH::Cint)::Cint

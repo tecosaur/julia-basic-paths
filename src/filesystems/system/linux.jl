@@ -98,3 +98,14 @@ function openinroot(root::LocalFileHandle, path::String)
     OPENAT2_AVAILABLE[] = false # before Linux 5.6, or refused by a sandbox
     nothing
 end
+
+const RENAME_NOREPLACE = 1
+
+renamenew(from::RawFD, path::String, to::RawFD, topath::String) =
+    @ccall renameat2(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_NOREPLACE::Cuint)::Cint
+
+# An `O_PATH` descriptor cannot itself be changed, but the file it leads to can be, by the path the kernel gives for it
+handlechmod(fd::RawFD, mode::Integer) = @ccall chmod(procpath(fd)::Cstring, mode::Cuint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall chown(procpath(fd)::Cstring, owner::Cuint, group::Cuint)::Cint
+handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) =
+    @ccall utimensat(AT_FDCWD::Cint, procpath(fd)::Cstring, times::Ref{NTuple{4, Clong}}, 0::Cint)::Cint

@@ -75,3 +75,12 @@ const COPYFILE_DATA = 0x00000008
 
 kernelcopy(from::RawFD, to::RawFD) =
     iszero(@ccall fcopyfile(from::RawFD, to::RawFD, C_NULL::Ptr{Cvoid}, COPYFILE_DATA::UInt32)::Cint)
+
+const RENAME_EXCL = 0x00000004
+
+renamenew(from::RawFD, path::String, to::RawFD, topath::String) =
+    @ccall renameatx_np(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_EXCL::Cuint)::Cint
+
+handlechmod(fd::RawFD, mode::Integer) = @ccall fchmod(fd::RawFD, mode::Cuint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall fchown(fd::RawFD, owner::Cuint, group::Cuint)::Cint
+handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) = @ccall futimens(fd::RawFD, times::Ref{NTuple{4, Clong}})::Cint

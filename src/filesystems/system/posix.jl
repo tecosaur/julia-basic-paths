@@ -1,7 +1,8 @@
 using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
-# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handleaccess` and `kernelcopy`.
+# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handleaccess`, `kernelcopy`, `renamenew`,
+# and `handlechmod`, `handlechown` and `handleutime`.
 @static if Sys.islinux()
     include("linux.jl")
 elseif Sys.isfreebsd()
@@ -69,7 +70,8 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
                      write    :: Union{Bool, Nothing} = nothing,
                      create   :: Union{Bool, Nothing} = nothing,
                      truncate :: Union{Bool, Nothing} = nothing,
-                     append   :: Union{Bool, Nothing} = nothing)
+                     append   :: Union{Bool, Nothing} = nothing,
+                     exclusive :: Bool = false)
     opts = Base.open_flags(; read, write, create, truncate, append)
     flags = if opts.read && (opts.write || opts.append)
         Base.Filesystem.JL_O_RDWR
@@ -79,6 +81,7 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
         Base.Filesystem.JL_O_RDONLY
     end
     opts.create && (flags |= Base.Filesystem.JL_O_CREAT)
+    exclusive && (flags |= Base.Filesystem.JL_O_EXCL)
     opts.append && (flags |= Base.Filesystem.JL_O_APPEND)
     opts.truncate && (flags |= Base.Filesystem.JL_O_TRUNC)
     flags
@@ -363,8 +366,30 @@ function removeat(dirfd::RawFD, name, recursive::Bool)
     checked("rm", name, @ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
 end
 
-Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
-    checked("rename", path, @ccall renameat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8})::Cint)
+function Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath; replace::Bool = true)
+    from, to = dirfd(base), dirfd(tobase)
+    checked("rename", path, if replace
+        @ccall renameat(from::RawFD, path::Ptr{UInt8}, to::RawFD, topath::Ptr{UInt8})::Cint
+    else
+        renamenew(from, String(path), to, String(topath))
+    end)
+end
+
+# Metadata
+
+timespecs(atime::Real, mtime::Real) =
+    Ref((floor(Clong, atime), round(Clong, mod(atime, 1) * 1e9), floor(Clong, mtime), round(Clong, mod(mtime, 1) * 1e9)))
+
+Base.chmod(base::LocalBase, path::PlatformPath, mode::Integer) =
+    checked("chmod", path, @ccall fchmodat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint, 0::Cint)::Cint)
+Base.chown(base::LocalBase, path::PlatformPath, owner::Integer, group::Integer) =
+    checked("chown", path, @ccall fchownat(dirfd(base)::RawFD, path::Ptr{UInt8}, (owner % Cuint)::Cuint, (group % Cuint)::Cuint, 0::Cint)::Cint)
+utime(base::LocalBase, path::PlatformPath, atime::Real, mtime::Real) =
+    checked("utime", path, @ccall utimensat(dirfd(base)::RawFD, path::Ptr{UInt8}, timespecs(atime, mtime)::Ref{NTuple{4, Clong}}, 0::Cint)::Cint)
+
+Base.chmod(hdl::LocalFileHandle, mode::Integer) = checked("chmod", "", handlechmod(dirfd(hdl), mode))
+Base.chown(hdl::LocalFileHandle, owner::Integer, group::Integer) = checked("chown", "", handlechown(dirfd(hdl), owner % Cuint, group % Cuint))
+utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = checked("utime", "", handleutime(dirfd(hdl), timespecs(atime, mtime)))
 
 function copyfile(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath)
     open(base, path) do from

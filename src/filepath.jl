@@ -107,7 +107,12 @@ for f in (:mkdir, :touch, :rm)
     @eval Base.$f(path::ActualPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
 end
 
-Base.rename(src::ActualPath, dst::ActualPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
+Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src), src.path, base(dst), dst.path; kwargs...); dst)
+Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)
+
+for (f, arguments) in METADATA
+    @eval $f(path::ActualPath, $(arguments...)) = ($f(base(path), path.path, $(first.(getproperty.(arguments, :args))...)); path)
+end
 Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
 # Copying and moving
@@ -121,7 +126,7 @@ end
 function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
     vacate("move", src, dst, force)
     try
-        Base.rename(src, dst)
+        Base.rename(src, dst; replace = force)
     catch err
         err isa SystemError && err.errnum in (Libc.EXDEV, Libc.EOPNOTSUPP) || rethrow()
         copytree(base(src), src.path, base(dst), dst.path, false)
@@ -212,6 +217,12 @@ end
 
 Base.stat(hdl::PathHandle) = if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end
 
+for (f, arguments) in METADATA
+    names = first.(getproperty.(arguments, :args))
+    @eval $f(hdl::PathHandle, $(arguments...)) = $f(hdl.fs, hdl.path, $(names...))
+    @eval $f(hdl::PathHandle{F, P}, path::P, $(arguments...)) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path), $(names...))
+end
+
 for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
           :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
@@ -226,8 +237,8 @@ located(fs::AbstractFilesystem, path::AbstractPath) = fs, path
 located(hdl::PathHandle, path::AbstractPath) = hdl.fs, joinpath(hdl.path, path)
 
 for f in (:(Base.rename), :(Base.hardlink), :copyfile)
-    @eval $f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath) =
-        $f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...)
-    @eval $f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath) =
-        $f(fs, path, hdl.fs, joinpath(hdl.path, topath))
+    @eval $f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath; kwargs...) =
+        $f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...; kwargs...)
+    @eval $f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath; kwargs...) =
+        $f(fs, path, hdl.fs, joinpath(hdl.path, topath); kwargs...)
 end

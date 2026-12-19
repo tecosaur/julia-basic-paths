@@ -324,33 +324,42 @@ end
 # Nothing but its open streams remains of a file whose last link is removed
 modified!(fs::MemoryFilesystem, inode::UInt) = haskey(fs.mtimes, inode) && (fs.mtimes[inode] = time())
 
-function openio(fs::MemoryFilesystem, node::UInt, opts::NamedTuple)
+function openio(fs::MemoryFilesystem, node::UInt, opts::NamedTuple, created::Bool = false)
     @lock fs.lock begin
         haskey(fs.dirs, live(fs, node)) && throw(SystemError("open", Libc.EISDIR))
         ino = get(() -> throw(SystemError("open", Libc.ELOOP)), fs.files, node) # a symbolic link, unfollowed
+        allowed = created || (!opts.read || !iszero(fs.modes[ino] & 0o400)) && (!modifies(opts) || !iszero(fs.modes[ino] & 0o200))
+        allowed || throw(SystemError("open", Libc.EACCES))
         content = fs.inodes[ino]
         opts.truncate && (empty!(content); modified!(fs, ino))
         MemoryFileIO(fs, ino, content, opts.read, opts.write, opts.append, 0, true)
     end
 end
 
-Base.open(hdl::MemoryFileHandle; lock::Bool = true, kwargs...) =
-    (checkopen(hdl); openio(hdl.fs, hdl.node, Base.open_flags(; kwargs...)))
-Base.open(entry::MemoryDirEntry; lock::Bool = true, kwargs...) =
-    openio(filesystem(entry), resolve(filesystem(entry), entry.node), Base.open_flags(; kwargs...))
-function Base.open(base::MemoryBase, path::PosixPath; lock::Bool = true, kwargs...)
-    (fs, start), opts = origin(base, path), Base.open_flags(; kwargs...)
-    node = @lock fs.lock begin
+Base.open(hdl::MemoryFileHandle; kwargs...) = (checkopen(hdl); openio(hdl.fs, hdl.node, openoptions(; kwargs...)))
+Base.open(entry::MemoryDirEntry; kwargs...) =
+    openio(filesystem(entry), resolve(filesystem(entry), entry.node), openoptions(; kwargs...))
+
+function Base.open(base::MemoryBase, path::PosixPath; mode::Integer = 0o664, exclusive::Bool = false, kwargs...)
+    (fs, start), opts = origin(base, path), openoptions(; kwargs...)
+    @lock fs.lock begin
         found = follow(fs, lookup(fs, start, path))
-        if !isnothing(found)
-            found
-        elseif opts.create
-            newfile!(fs, start, path)
-        else
-            throw(SystemError("open", Libc.ENOENT))
-        end
+        isnothing(found) || !exclusive || throw(SystemError("open", Libc.EEXIST))
+        isnothing(found) || return openio(fs, found, opts)
+        opts.create || throw(SystemError("open", Libc.ENOENT))
+        openio(fs, newfile!(fs, start, path, mode), opts, true)
     end
-    openio(fs, node, opts)
+end
+
+function Base.truncate(io::MemoryFileIO, size::Integer)
+    iswritable(io) || throw(ArgumentError("truncate failed, MemoryFileIO is not writeable"))
+    @lock io.fs.lock begin
+        grown = length(io.content) + 1:size
+        resize!(io.content, size)
+        io.content[grown] .= 0x00
+        modified!(io.fs, io.inode)
+    end
+    io
 end
 
 # Mutation
@@ -387,7 +396,7 @@ function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
     nothing
 end
 
-function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
+function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath; replace::Bool = true)
     (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
     fs === tofs || throw(SystemError("rename", Libc.EXDEV))
     @lock fs.lock begin
@@ -401,6 +410,7 @@ function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topa
         ancestor == node && throw(SystemError("rename", Libc.EINVAL)) # a directory cannot move beneath itself
         index = findfirst(child -> fs.names[child] == toname, fs.dirs[todir])
         if !isnothing(index)
+            replace || throw(SystemError("rename", Libc.EEXIST))
             replaced = fs.dirs[todir][index]
             replaced == node && return
             if haskey(fs.dirs, replaced)
@@ -419,6 +429,24 @@ function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topa
     end
     nothing
 end
+
+# Metadata
+
+function setmode!(fs::MemoryFilesystem, node::UInt, mode::Integer)
+    @lock fs.lock begin
+        ino = inode(fs, live(fs, node))
+        fs.modes[ino] = fs.modes[ino] & 0o170000 | mode & 0o7777
+        fs.ctimes[ino] = time()
+    end
+    nothing
+end
+
+settime!(fs::MemoryFilesystem, node::UInt, mtime::Real) = (@lock fs.lock fs.mtimes[inode(fs, live(fs, node))] = mtime; nothing)
+
+Base.chmod(base::MemoryBase, path::PosixPath, mode::Integer) = setmode!(first(origin(base, path)), locate(base, path), mode)
+Base.chmod(hdl::MemoryFileHandle, mode::Integer) = (checkopen(hdl); setmode!(hdl.fs, hdl.node, mode))
+utime(base::MemoryBase, path::PosixPath, atime::Real, mtime::Real) = settime!(first(origin(base, path)), locate(base, path), mtime)
+utime(hdl::MemoryFileHandle, atime::Real, mtime::Real) = (checkopen(hdl); settime!(hdl.fs, hdl.node, mtime))
 
 # Links
 
@@ -475,10 +503,10 @@ function newnode!(fs::MemoryFilesystem, start::UInt, path::PosixPath, mode::Inte
     node
 end
 
-function newfile!(fs::MemoryFilesystem, start::UInt, path::PosixPath)
+function newfile!(fs::MemoryFilesystem, start::UInt, path::PosixPath, mode::Integer = 0o664)
     link = lookup(fs, start, path)
-    isnothing(link) || return newfile!(fs, fs.parents[link], fs.symlinks[link]) # a dangling link: create its target
-    node = newnode!(fs, start, path, S_IFREG | 0o664)
+    isnothing(link) || return newfile!(fs, fs.parents[link], fs.symlinks[link], mode) # a dangling link: create its target
+    node = newnode!(fs, start, path, S_IFREG | mode & 0o7777)
     fs.files[node] = node
     fs.inodes[node] = UInt8[]
     node

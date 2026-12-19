@@ -82,7 +82,7 @@ issetuid, issetgid, issticky
 ### Creating
 
 ```julia
-open(base, path; write, create, truncate) :: IO
+open(base, path; write, create, truncate, mode, exclusive) :: IO
 mkdir(base, path; mode)
 rm(base, path; recursive)
 ```
@@ -95,11 +95,22 @@ itself than through `open` also implements [`copyfile`](@ref).
 
 ```julia
 open(base, path; write, append) :: IO # within an existing file
-rename(base, path, tobase, topath)
+rename(base, path, tobase, topath; replace)
 touch(base, path)
 ```
 
-From `rename` comes `mv`, which copies and then removes where it cannot rename.
+From `rename` comes `mv`, which copies and then removes where it cannot rename,
+and from `open` comes `truncate`.
+
+### Metadata
+
+```julia
+chmod(base, path, mode)
+chown(base, path, owner, group)
+utime(base, path, atime, mtime) # in seconds since the epoch
+```
+
+each also of a handle itself, as `chmod(handle, mode)`.
 
 ### Links
 
@@ -121,6 +132,11 @@ Code written against this interface should not assume more than it promises.
 Directories may be implicit, existing only as the prefix of what they contain:
 `mkdir` may then do nothing, and an empty directory may not be representable.
 `children` may be unsupported. `rename` is atomic where it is implemented at all.
+
+A handle refers to a resource in whatever way its filesystem has. One that is a
+descriptor goes on referring to a file that is renamed, and to one that is
+removed for as long as it is held; a [`PathHandle`](@ref) refers to whatever is
+at its path when it is used.
 """
 abstract type AbstractFileHandle{F, H} <: AbstractHandle{H} end # `F` cannot be bounded: a filesystem may name a handle of itself
 
@@ -182,7 +198,41 @@ for f in (:mkdir, :touch, :rm)
     @eval Base.$f(base::FilesystemBase, path::AbstractPath; kwargs...) = unsupported($(string(f)), base, path)
 end
 
-Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("rename", base, path)
+Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath; kwargs...) = unsupported("rename", base, path)
+
+# The flags that the keyword arguments of `open` amount to, and whether they are to modify the file
+openoptions(; lock::Bool = true, mode::Integer = 0, exclusive::Bool = false, kwargs...) = Base.open_flags(; kwargs...)
+modifies(opts::NamedTuple) = opts.write || opts.create || opts.truncate || opts.append
+
+Base.truncate(base::FilesystemBase, path::AbstractPath, size::Integer) =
+    open(io -> (truncate(io, size); nothing), base, path; write = true, create = false, truncate = false)
+Base.truncate(hdl::AbstractFileHandle, size::Integer) =
+    open(io -> (truncate(io, size); nothing), hdl; write = true, create = false, truncate = false)
+
+# Metadata
+
+"""
+    utime(path::Path, atime::Real, mtime::Real)
+
+Set the times at which `path` was last read and last modified, in seconds
+since the epoch.
+
+!!! note
+     Part of the [`AbstractFilesystem`](@ref) interface.
+"""
+function utime end
+
+# Each operation that sets metadata, and its arguments after the base and path, or the handle
+const METADATA = (
+    (:(Base.chmod), (:(mode::Integer),)),
+    (:(Base.chown), (:(owner::Integer), :(group::Integer))),
+    (:utime, (:(atime::Real), :(mtime::Real))),
+)
+
+for (f, arguments) in METADATA
+    @eval $f(base::FilesystemBase, path::AbstractPath, $(arguments...)) = unsupported($(string(f)), base, path)
+    @eval $f(hdl::AbstractFileHandle, $(arguments...)) = unsupported($(string(f)), hdl, "")
+end
 
 """
     copyfile(base, path, tobase, topath)
@@ -199,8 +249,9 @@ which is the default.
      Part of the [`AbstractFilesystem`](@ref) interface.
 """
 function copyfile(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath)
+    mode = filemode(stat(base, path)) & 0o777
     open(base, path) do from
-        open(to -> write(to, from), tobase, topath; write = true, create = true, truncate = true)
+        open(to -> write(to, from), tobase, topath; write = true, create = true, truncate = true, mode)
     end
     nothing
 end
