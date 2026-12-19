@@ -43,7 +43,8 @@ function Base.parent(path::GenericPlainPath{P}) where {P <: PlainPath}
 end
 
 function Base.basename(path::GenericPlainPath{P}) where {P <: PlainPath}
-    bname = Base.raw_substring(path.data, path.lastsep + 1, ncodeunits(path.data) - path.lastsep)
+    start = if ncodeunits(path.data) > path.rootsep max(path.lastsep, path.rootsep) else path.lastsep end
+    bname = Base.raw_substring(path.data, start + 1, ncodeunits(path.data) - start)
     if bname != pseudoparent(P)
         bname
     end

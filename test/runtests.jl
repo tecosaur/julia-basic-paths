@@ -1,0 +1,295 @@
+using Test
+using Paths
+
+const P = PosixPath
+
+@testset "joinpath with pseudoparent segments" begin
+    @test String(joinpath(P("/a/b/c"), P("../d"))) == "/a/b/d"
+    @test String(joinpath(P("/a/b/c"), P("../../d"))) == "/a/d"
+    @test String(joinpath(P("/a/b/c"), P("../../../d"))) == "/d"
+    @test String(joinpath(P("/a/b/c"), P(".."))) == "/a/b"
+    @test String(joinpath(P("/a"), P(".."))) == "/"
+    @test String(joinpath(P("a/b"), P("../../../c"))) == "../c"
+    @test String(joinpath(P("a/b"), P("../c/dd"))) == "a/c/dd"
+    @test String(joinpath(P("a"), P(".."))) == "."
+    @test_throws Paths.InsufficientParents joinpath(P("/"), P(".."))
+    # Parent/basename must agree with the joined string, i.e. `lastsep` is consistent
+    for (a, b) in [("/a/b/c", "../d"), ("/a/b/c", "../../d"), ("/a/b/c", "../../../d"),
+                   ("a/b", "../c/dd"), ("a/b/c", "../../d/e/f")]
+        joined = joinpath(P(a), P(b))
+        @test joined == P(String(joined))
+        @test parent(joined) == parent(P(String(joined)))
+        @test basename(joined) == basename(P(String(joined)))
+    end
+end
+
+@testset "segment-wise prefix and suffix" begin
+    @test startswith(P("/a/b"), P("/"))
+    @test startswith(P("/a/b"), P("/a"))
+    @test startswith(P("/"), P("/"))
+    @test !startswith(P("foobar"), P("foo"))
+    @test !startswith(P("a/b"), P("/a"))
+    @test endswith(P("/a/b"), P("b"))
+    @test endswith(P("/a/b"), P("a/b"))
+    @test !endswith(P("foobar"), P("bar"))
+end
+
+@testset "broadcasting treats a path as a scalar" begin
+    p = P("/a/b")
+    @test (identity.(p)) === p
+    @test length.([p, p]) == [3, 3]
+end
+
+@testset "Cmd and C interop" begin
+    p = P("/tmp/x")
+    @test `ls $p`.exec == ["ls", "/tmp/x"]
+    @test `ls $([p, p])`.exec == ["ls", "/tmp/x", "/tmp/x"]
+    @test unsafe_string(Base.unsafe_convert(Cstring, Base.cconvert(Cstring, p))) == "/tmp/x"
+end
+
+@testset "parent preserves segment structure" begin
+    @test String(parent(parent(P("/a/b/c")))) == "/a"
+    @test String(parent(parent(parent(P("/a/b/c"))))) == "/"
+    @test String(parent(parent(P("a/b/c")))) == "a"
+    @test String(parent(parent(parent(P("a/b/c"))))) == "."
+    @test basename(parent(P("/a/bb/c"))) == "bb"
+    @test basename(P("/a.txt")) == "a.txt"
+    @test basename(P("/")) == "/"
+    @test basename(P("a")) == "a"
+end
+
+@testset "construction normalises" begin
+    @test String(P("a//b/./c/../d/")) == "a/b/d"
+    @test String(P("/..")) == "/"
+    @test String(P("/a/../..")) == "/"
+    @test String(P("../../a")) == "../../a"
+    @test String(P("a/../..")) == ".."
+    @test String(P("a/../../b")) == "../b"
+    @test String(P("./")) == "."
+    @test String(P("")) == "."
+    @test String(P("/")) == "/"
+    @test String(P("a/b/")) == "a/b"
+    @test String(parse(P, SubString("/x/y/../z"))) == "/x/z"
+    @test_throws Paths.InvalidSegment P("a/b\0c")
+    for s in ["/a/b/c", "a/b/c", "/", ".", "..", "../a", "a"]
+        p = P(s)
+        @test p == P(String(p))
+        @test parent(p) == parent(P(String(p)))
+        @test isnothing(parent(p)) || String(parent(p)) == String(parent(P(String(p))))
+        @test basename(p) == basename(P(String(p)))
+        @test length(p) == length(P(String(p)))
+    end
+    W = WindowsPath
+    @test String(W("C:/a/../b")) == "C:\\b"
+    @test String(W("C:\\a\\..")) == "C:"
+    @test String(W("a/b\\..\\c")) == "a\\c"
+    @test String(W("//server/share/x/../y")) == "\\\\server\\share\\y"
+    @test_throws Paths.InvalidSegment W("C:/a/CON")
+end
+
+@testset "joinpath surplus parents" begin
+    @test String(joinpath(P("a"), P("../.."))) == ".."
+    @test String(joinpath(P("a/b"), P("../../.."))) == ".."
+    @test String(joinpath(P("a"), P("../../b/c"))) == "../b/c"
+    @test basename(joinpath(P("a"), P("../../b/c"))) == "c"
+    @test String(parent(joinpath(P("a"), P("../../b/c")))) == "../b"
+end
+
+@testset "construction from components" begin
+    @test String(P(["/", "a", "b"])) == "/a/b"
+    @test String(P(["a", "b"])) == "a/b"
+    @test String(P(["..", "a"])) == "../a"
+    @test String(P([SubString("a"), "b"])) == "a/b"
+    @test basename(P(["a", "bb", "c"])) == "c"
+    @test String(parent(P(["a", "bb", "c"]))) == "a/bb"
+    @test_throws Paths.EmptyPath P(String[])
+    @test_throws Paths.InvalidSegment P(["a", "b\0"])
+    @test_throws Paths.InvalidSegment P(["a", ".."])
+    @test_throws Paths.InvalidSegment P(["a", "."])
+    @test String(WindowsPath(["C:", "a", "b"])) == "C:\\a\\b"
+end
+
+@testset "already-normalised input is returned as-is" begin
+    s = "/home/user/file.jl"
+    @test String(P(s)) === s
+    @test String(P("../a/b")) !== nothing
+    @test_throws Paths.InvalidSegment P("/home/u\0ser")
+end
+
+@testset "literal interpolation" begin
+    dir, name, segs, bad, num = p"/srv/data", "report", ["a", "b"], "a/b", 1
+    @test String(p"$dir/$name") == "/srv/data/report"
+    @test String(p"$dir/sub/$(name).csv") == "/srv/data/sub/report.csv"
+    @test String(p"$dir/../$name") == "/srv/report"
+    @test String(p"$dir/$segs/$name") == "/srv/data/a/b/report"
+    @test String(p"$name") == "report"
+    @test_throws Paths.InvalidSegment p"$dir/$bad"
+    @test_throws ArgumentError p"$dir/$num"
+    win = p"C:/x"win
+    @test_throws ArgumentError p"$win/y"
+end
+
+if Sys.islinux()
+    @testset "directory traversal" begin
+        mktempdir() do d
+            write(joinpath(d, "a.txt"), "x")
+            mkdir(joinpath(d, "sub")); write(joinpath(d, "sub", "b.txt"), "yy")
+            mkdir(joinpath(d, "empty"))
+            symlink(joinpath(d, "sub"), joinpath(d, "linkdir")); symlink(joinpath(d, "a.txt"), joinpath(d, "linkfile"))
+            root = parse(Paths.LocalFilepath, d)
+            openfds() = length(readdir("/proc/self/fd"))
+            bname(e) = String(basename(e))
+            leaves(x; kw...) = sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, x; kw...))
+            fds = openfds()
+            @test leaves(root) == ["a.txt", "b.txt", "linkdir", "linkfile"]
+            @test mapreducepath(_ -> 1, +, root) == 7
+            @test mapreducepath(_ -> 1, +, root; followlinks = true) == 8
+            @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "linkfile"]
+            @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 4
+            @test mapreducepath(_ -> 1, +, root; descendif = e -> bname(e) != "sub") == 6
+            @test mapreducepath(_ -> 1, +, parse(Paths.LocalFilepath, joinpath(d, "a.txt"))) == 1
+            @test mapreducepath(_ -> 1, _ -> 0, +, root) == 3
+            @test sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, collect ∘ Iterators.flatten, root)) == ["a.txt", "b.txt", "linkdir", "linkfile"]
+            @test mapreducepath(_ -> nothing, _ -> 1, (_, dmax) -> dmax + 1, depths -> maximum(depths, init = 0), root) == 3
+            @test openfds() == fds
+            h = handle(root)
+            @test mapreducepath(_ -> 1, +, h) == 7
+            owned = Paths.children(parse(Paths.LocalFilepath, joinpath(d, "sub")))
+            @test length(collect(owned)) == 1
+            @test_throws ArgumentError first(owned)
+            @test isopen(h)
+            reader = Paths.children(h)
+            @test length(collect(reader)) == 5
+            @test !isopen(reader)
+            @test_throws ArgumentError collect(reader)
+            reader = Paths.children(h)
+            @test first(reader) isa Paths.DirEntry
+            @test isopen(reader)
+            @test length(collect(reader)) == 5
+            @test openfds() == fds + 1
+            @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
+            @test sort(map(e -> String(Paths.relpath(e)), Paths.children(root))) == sort(readdir(d))
+            @test all(e -> String(parent(e)) == ".", Paths.children(root))
+            @test sort(map(e -> String(Paths.relpath(e)), Paths.children(h))) == sort(readdir(d))
+            @test only(String(Paths.relpath(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub/b.txt"
+            @test only(String(parent(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub"
+            @test only(sprint(show, x) for x in Paths.children(h) if bname(x) == "sub") == "DirEntry(p\"sub\")"
+            @test sprint(show, first(collect(Paths.children(root)))) == "DirEntry(stale)"
+            found = Paths.LocalFilepath[]
+            mapreducepath(Returns(nothing), e -> (isfile(e) && endswith(bname(e), ".txt") && push!(found, joinpath(root, Paths.relpath(e))); nothing), (_, _) -> nothing, root)
+            @test sort(String.(found)) == [joinpath(d, "a.txt"), joinpath(d, "sub", "b.txt")]
+            @test_throws ArgumentError bname(first(collect(Paths.children(h))))
+            kinds = Dict(bname(e) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(h))
+            @test kinds["sub"] == (true, false, false)
+            @test kinds["linkdir"] == (true, true, false)
+            @test kinds["linkfile"] == (false, true, true)
+            @test kinds["a.txt"] == (false, false, true)
+            @test only(filesize(e) for e in Paths.children(h) if bname(e) == "a.txt") == 1
+            @test only(open(io -> read(io, String), e) for e in Paths.children(h) if bname(e) == "a.txt") == "x"
+            @test open(io -> read(io, String), parse(Paths.LocalFilepath, joinpath(d, "sub", "b.txt"))) == "yy"
+            open(io -> write(io, "hello"), parse(Paths.LocalFilepath, joinpath(d, "new.txt")); write = true, create = true)
+            @test read(joinpath(d, "new.txt"), String) == "hello"
+            @test mapreducepath(_ -> 0, e -> if isfile(e) open(io -> length(read(io)), e) else 0 end, +, root) == 9
+            sub = only(handle(e) for e in Paths.children(h) if bname(e) == "sub")
+            @test isdir(sub)
+            close(sub)
+            close(h)
+            @test openfds() == fds
+        end
+    end
+end
+
+@testset "in-memory filesystem" begin
+    fs = Paths.MemoryFilesystem()
+    M(s) = Paths.MemoryFilepath(fs, s)
+    errno(f) = try f(); 0 catch e; e.errnum end
+    write(M("/a.txt"), "x")
+    mkdir(M("/sub")); write(M("/sub/b.txt"), "yy")
+    mkdir(M("/empty"))
+    symlink("/sub", M("/linkdir")); symlink("a.txt", M("/linkfile"))
+    root = M("/")
+    bname(e) = String(basename(e))
+    leaves(x; kw...) = sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, x; kw...))
+    @test sprint(show, fs) == "MemoryFilesystem(3 dirs, 2 files, 2 symlinks)"
+    @test leaves(root) == ["a.txt", "b.txt", "linkdir", "linkfile"]
+    @test mapreducepath(_ -> 1, +, root) == 7
+    @test mapreducepath(_ -> 1, +, root; followlinks = true) == 8
+    @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "linkfile"]
+    @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 4
+    @test mapreducepath(_ -> 1, +, root; descendif = e -> bname(e) != "sub") == 6
+    @test mapreducepath(_ -> 1, +, M("/a.txt")) == 1
+    @test mapreducepath(_ -> 1, _ -> 0, +, root) == 3
+    @test mapreducepath(_ -> nothing, _ -> 1, (_, dmax) -> dmax + 1, depths -> maximum(depths, init = 0), root) == 3
+    h = handle(root)
+    @test mapreducepath(_ -> 1, +, h) == 7
+    @test sprint(show, h) == "Paths.handle(Paths.MemoryFilepath(\"/\"))"
+    @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
+    @test sort(map(e -> String(Paths.relpath(e)), Paths.children(root))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
+    @test all(e -> String(parent(e)) == ".", Paths.children(root))
+    @test only(String(Paths.relpath(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub/b.txt"
+    @test only(sprint(show, e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "MemoryDirEntry(Paths.MemoryFilepath(\"sub/b.txt\"))"
+    @test isnothing(Paths.children(handle(M("/a.txt"))))
+    @test isnothing(Paths.children(M("/linkfile")))
+    @test sprint(show, handle(M("/linkdir"))) == "Paths.handle(Paths.MemoryFilepath(\"/sub\"))"
+    kinds = Dict(bname(e) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(h))
+    @test kinds["sub"] == (true, false, false)
+    @test kinds["linkdir"] == (true, true, false)
+    @test kinds["linkfile"] == (false, true, true)
+    @test kinds["a.txt"] == (false, false, true)
+    @test only(open(io -> read(io, String), e) for e in Paths.children(h) if bname(e) == "a.txt") == "x"
+    @test read(M("/sub/b.txt"), String) == "yy"
+    @test read(M("/linkdir/b.txt"), String) == "yy"
+    @test read(M("/linkdir/../a.txt"), String) == "x"
+    @test read(M("/linkfile"), String) == "x"
+    open(io -> write(io, "hello"), M("/new.txt"); write = true, create = true)
+    @test read(M("/new.txt"), String) == "hello"
+    open(io -> write(io, " world"), M("/new.txt"); append = true)
+    @test read(M("/new.txt"), String) == "hello world"
+    @test filesize(handle(M("/new.txt"))) == 11
+    write(M("/new.txt"), "short")
+    @test read(M("/new.txt")) == codeunits("short")
+    open(io -> (seek(io, 2); write(io, "ORT")), handle(M("/new.txt")); read = true, write = true)
+    @test read(M("/new.txt"), String) == "shORT"
+    sub = handle(M("/sub"))
+    @test open(io -> read(io, String), Paths.RelativePath(sub, M("b.txt"))) == "yy"
+    @test open(io -> read(io, String), handle(Paths.RelativePath(sub, M("../a.txt")))) == "x"
+    @test map(bname, Paths.children(Paths.RelativePath(h, M("sub")))) == ["b.txt"]
+    @test String(parent(only(Paths.children(Paths.RelativePath(h, M("sub")))))) == "sub"
+    @test String(Paths.relpath(only(Paths.children(Paths.RelativePath(h, M("sub")))))) == "sub/b.txt"
+    close(sub)
+    @test_throws ArgumentError Paths.children(sub)
+    @test_throws ArgumentError stat(sub)
+    @test_throws ArgumentError handle(M("relative"))
+    hardlink(M("/a.txt"), M("/a2.txt"))
+    @test stat(M("/a.txt")).nlink == 2
+    @test stat(M("/a.txt")).inode == stat(M("/a2.txt")).inode
+    write(M("/a2.txt"), "zz")
+    @test read(M("/a.txt"), String) == "zz"
+    rm(M("/a.txt"))
+    @test read(M("/a2.txt"), String) == "zz"
+    @test stat(M("/a2.txt")).nlink == 1
+    @test errno(() -> handle(M("/a.txt"))) == Libc.ENOENT
+    @test errno(() -> handle(M("/linkfile"))) == Libc.ENOENT
+    @test only(islink(e) for e in Paths.children(h) if bname(e) == "linkfile")
+    @test errno(() -> handle(M("/a2.txt/x"))) == Libc.ENOTDIR
+    @test errno(() -> mkdir(M("/sub"))) == Libc.EEXIST
+    @test errno(() -> mkdir(M("/"))) == Libc.EEXIST
+    @test errno(() -> mkdir(M("/nodir/x"))) == Libc.ENOENT
+    @test errno(() -> rm(M("/sub"))) == Libc.ENOTEMPTY
+    @test errno(() -> rm(M("/"))) == Libc.EBUSY
+    @test errno(() -> open(M("/sub"))) == Libc.EISDIR
+    @test errno(() -> open(M("/nope"))) == Libc.ENOENT
+    @test errno(() -> hardlink(M("/sub"), M("/sub2"))) == Libc.EPERM
+    symlink("/loop2", M("/loop1")); symlink("loop1", M("/loop2"))
+    @test errno(() -> handle(M("/loop1"))) == Libc.ELOOP
+    @test errno(() -> handle(M("/loop1/x"))) == Libc.ELOOP
+    @test mapreducepath(_ -> 1, +, root) == 10
+    touch(M("/touched"))
+    @test isfile(handle(M("/touched")))
+    @test filesize(handle(M("/touched"))) == 0
+    rm(M("/sub"); recursive = true)
+    @test errno(() -> handle(M("/sub/b.txt"))) == Libc.ENOENT
+    @test errno(() -> handle(M("/linkdir"))) == Libc.ENOENT
+    @test sort(map(bname, Paths.children(h))) == ["a2.txt", "empty", "linkdir", "linkfile", "loop1", "loop2", "new.txt", "touched"]
+    @test sprint(show, fs) == "MemoryFilesystem(2 dirs, 3 files, 4 symlinks)"
+end
