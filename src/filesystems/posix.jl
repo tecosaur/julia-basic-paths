@@ -22,7 +22,7 @@ dirfd(hdl::LocalFileHandle) = (checkopen(hdl); hdl.fd)
 accessflags(read::Bool, write::Bool) =
     if read && write JL_O_RDWR elseif write JL_O_WRONLY elseif read JL_O_RDONLY else O_PATH end
 
-handle(base::LocalBase, path::PureLocalFilepath; read::Bool = false, write::Bool = false) =
+handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false) =
     openat(dirfd(base), path, accessflags(read, write))
 
 function Base.close(hdl::LocalFileHandle)
@@ -47,8 +47,8 @@ end
 
 function Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle)
     path = readlink(string("/proc/self/fd/", reinterpret(Int32, hdl.fd)))
-    lastsep = something(findlast(==(separatorbyte(PureLocalFilepath)), codeunits(path)), 0)
-    LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(path, 1, ifelse(lastsep > 1, lastsep, 0))))
+    lastsep = something(findlast(==(separatorbyte(PlatformPath)), codeunits(path)), 0)
+    LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(path, 1, ifelse(lastsep > 1, lastsep, 0))))
 end
 
 function Base.show(io::IO, hdl::LocalFileHandle)
@@ -100,7 +100,7 @@ function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = tr
     io
 end
 
-Base.open(base::LocalBase, path::PureLocalFilepath; kwargs...) = openio(dirfd(base), path, String(path); kwargs...)
+Base.open(base::LocalBase, path::PlatformPath; kwargs...) = openio(dirfd(base), path, String(path); kwargs...)
 
 # Stat
 
@@ -158,7 +158,7 @@ function statat(dirfd::RawFD, name, flags::Integer, desc::String)
     statinterpret(desc, statbuf[], err)
 end
 
-Base.stat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, 0, String(path))
+Base.stat(base::LocalBase, path::PlatformPath) = statat(dirfd(base), path, 0, String(path))
 
 Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
 
@@ -277,8 +277,8 @@ function opendir(dirfd::RawFD, name, dir::LocalFilepath)
     nothing
 end
 
-children(::LocalFilesystem, path::PureLocalFilepath) = opendir(RawFD(AT_FDCWD), path, LocalFilepath("."))
-children(dir::LocalFileHandle, path::PureLocalFilepath) = opendir(dirfd(dir), path, LocalFilepath(path))
+children(::LocalFilesystem, path::PlatformPath) = opendir(RawFD(AT_FDCWD), path, LocalFilepath("."))
+children(dir::LocalFileHandle, path::PlatformPath) = opendir(dirfd(dir), path, LocalFilepath(path))
 children(dir::LocalFileHandle) = opendir(dirfd(dir), ".", LocalFilepath("."))
 children(entry::DirEntry) = opendir(entry.reader.fd, entryname(entry), relpath(entry))
 
@@ -359,17 +359,17 @@ const AT_REMOVEDIR = 0x200
 failed(operation::String, name) = throw(SystemError(operation, Libc.errno(), String(name)))
 checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
 
-Base.mkdir(base::LocalBase, path::PureLocalFilepath; mode::Integer = 0o777) =
+Base.mkdir(base::LocalBase, path::PlatformPath; mode::Integer = 0o777) =
     checked("mkdir", path, @ccall mkdirat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)
 
-function Base.touch(base::LocalBase, path::PureLocalFilepath)
+function Base.touch(base::LocalBase, path::PlatformPath)
     dir = dirfd(base)
     iszero(@ccall utimensat(dir::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
     Libc.errno() == Libc.ENOENT || failed("touch", path)
     close(openio(dir, path; write = true, create = true, truncate = false))
 end
 
-Base.rm(base::LocalBase, path::PureLocalFilepath; recursive::Bool = false) = removeat(dirfd(base), path, recursive)
+Base.rm(base::LocalBase, path::PlatformPath; recursive::Bool = false) = removeat(dirfd(base), path, recursive)
 
 function removeat(dirfd::RawFD, name, recursive::Bool)
     iszero(@ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
@@ -384,17 +384,17 @@ function removeat(dirfd::RawFD, name, recursive::Bool)
     checked("rm", name, @ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
 end
 
-Base.rename(base::LocalBase, path::PureLocalFilepath, tobase::LocalBase, topath::PureLocalFilepath) =
+Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
     checked("rename", path, @ccall renameat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8})::Cint)
 
 # Links
 
-Base.lstat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
+Base.lstat(base::LocalBase, path::PlatformPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
-Base.symlink(target::AbstractString, base::LocalBase, path::PureLocalFilepath) =
+Base.symlink(target::AbstractString, base::LocalBase, path::PlatformPath) =
     checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
-Base.hardlink(base::LocalBase, path::PureLocalFilepath, tobase::LocalBase, topath::PureLocalFilepath) =
+Base.hardlink(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
     checked("hardlink", path, @ccall linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 
 # Extra methods: filesystem details
@@ -407,6 +407,6 @@ end
 
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::LocalFileHandle) = accessat(dirfd(hdl), "", $mode, AT_EMPTY_PATH)
-    @eval Base.$f(base::LocalBase, path::PureLocalFilepath) = accessat(dirfd(base), path, $mode, 0)
+    @eval Base.$f(base::LocalBase, path::PlatformPath) = accessat(dirfd(base), path, $mode, 0)
     @eval Base.$f(entry::DirEntry) = accessat(entry.reader.fd, entryname(entry), $mode, 0)
 end

@@ -30,16 +30,6 @@ end
 filesystem(path::FilePath) = path.fs
 genericpath(path::FilePath) = genericpath(path.path)
 
-"""
-    puretype(path::PlainPath) -> Type{<:PlainPath}
-    puretype(::Type{<:PlainPath}) -> Type{<:PlainPath}
-
-The type of the pure path that `path` is, or that it locates within a filesystem.
-"""
-puretype(path::PlainPath) = puretype(typeof(path))
-puretype(::Type{P}) where {P <: PlainPath{Unhandleable}} = P
-puretype(::Type{<:FilePath{<:Any, P}}) where {P} = P
-
 separator(::Type{<:FilePath{<:Any, P}}) where {P} = separator(P)
 pseudoself(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoself(P)
 pseudoparent(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoparent(P)

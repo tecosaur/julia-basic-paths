@@ -159,13 +159,13 @@ end
 const LocalBase = Union{LocalFilesystem, LocalFileHandle}
 
 # The root handle and WTF-16 name that `NtCreateFile` resolves
-target(::LocalFilesystem, path::PureLocalFilepath) = C_NULL, transcode(UInt16, ntpath(String(path)))
-target(hdl::LocalFileHandle, path::PureLocalFilepath) = (checkopen(hdl); (hdl.fd, transcode(UInt16, String(path))))
+target(::LocalFilesystem, path::PlatformPath) = C_NULL, transcode(UInt16, ntpath(String(path)))
+target(hdl::LocalFileHandle, path::PlatformPath) = (checkopen(hdl); (hdl.fd, transcode(UInt16, String(path))))
 
 access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
 
 """
-    handle(base, path::$PureLocalFilepath; read::Bool = false, write::Bool = false)
+    handle(base, path::$PlatformPath; read::Bool = false, write::Bool = false)
     handle(entry::DirEntry; read::Bool = false, write::Bool = false)
 
 Open a `LocalFileHandle` with the requested access (defaulting to none, the
@@ -176,7 +176,7 @@ Attribute-only handles (no access) are opened on the reparse point itself
 (like posix `O_NOFOLLOW`) and without synchronous IO. IO-capable handles are
 opened synchronously and follow symlinks, so that they can back CRT IO.
 """
-handle(base::LocalBase, path::PureLocalFilepath; read::Bool = false, write::Bool = false) =
+handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false) =
     openat(target(base, path)..., access(read, write))
 
 function Base.close(hdl::LocalFileHandle)
@@ -200,7 +200,7 @@ function finalpath(hdl::LocalFileHandle)
     path
 end
 
-Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = LocalFilepath(PureLocalFilepath(finalpath(hdl)))
+Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = LocalFilepath(PlatformPath(finalpath(hdl)))
 
 Base.show(io::IO, hdl::LocalFileHandle) =
     print(io, "LocalFileHandle(", if isopen(hdl) finalpath(hdl) else "closed" end, ')')
@@ -313,8 +313,8 @@ function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, name::AbstractString;
     io
 end
 
-Base.open(::LocalFilesystem, path::PureLocalFilepath; kwargs...) = openio(C_NULL, ntpath(String(path)); kwargs...)
-Base.open(hdl::LocalFileHandle, path::PureLocalFilepath; kwargs...) = (checkopen(hdl); openio(hdl.fd, String(path); kwargs...))
+Base.open(::LocalFilesystem, path::PlatformPath; kwargs...) = openio(C_NULL, ntpath(String(path)); kwargs...)
+Base.open(hdl::LocalFileHandle, path::PlatformPath; kwargs...) = (checkopen(hdl); openio(hdl.fd, String(path); kwargs...))
 
 # Directory iterator
 
@@ -394,7 +394,7 @@ Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", relpath(entry), ')')
 opendir(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, dir::LocalFilepath) =
     DirReader(ntopen(root, wname, DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS), dir)
 
-children(base::LocalBase, path::PureLocalFilepath) = opendir(target(base, path)..., LocalFilepath(path))
+children(base::LocalBase, path::PlatformPath) = opendir(target(base, path)..., LocalFilepath(path))
 children(entry::DirEntry) = opendir(target(entry)..., relpath(entry))
 # An empty name relative to the handle reopens the pinned directory itself (verified; rejected for file objects)
 children(hdl::LocalFileHandle) = (checkopen(hdl); opendir(hdl.fd, UInt16[], convert(LocalFilepath, hdl)))
@@ -463,8 +463,8 @@ function statclose(hdl::LocalFileHandle)
 end
 
 # Any real access opens the target of a link, like posix `fstatat` without `AT_SYMLINK_NOFOLLOW`, where no access opens the link itself
-Base.stat(base::LocalBase, path::PureLocalFilepath) = statclose(openat(target(base, path)..., FILE_READ_ATTRIBUTES))
-Base.lstat(base::LocalBase, path::PureLocalFilepath) = statclose(openat(target(base, path)..., 0x00000000))
+Base.stat(base::LocalBase, path::PlatformPath) = statclose(openat(target(base, path)..., FILE_READ_ATTRIBUTES))
+Base.lstat(base::LocalBase, path::PlatformPath) = statclose(openat(target(base, path)..., 0x00000000))
 Base.stat(entry::DirEntry) = statclose(openat(target(entry)..., FILE_READ_ATTRIBUTES))
 Base.lstat(entry::DirEntry) = statclose(openat(target(entry)..., 0x00000000))
 
@@ -487,7 +487,7 @@ function canopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16
 end
 
 for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), (:isexecutable, GENERIC_EXECUTE))
-    @eval Base.$f(base::LocalBase, path::PureLocalFilepath) = canopen(target(base, path)..., $desired)
+    @eval Base.$f(base::LocalBase, path::PlatformPath) = canopen(target(base, path)..., $desired)
     @eval Base.$f(entry::DirEntry) = canopen(target(entry)..., $desired)
-    @eval Base.$f(hdl::LocalFileHandle) = $f(LocalFilesystem(), PureLocalFilepath(finalpath(hdl)))
+    @eval Base.$f(hdl::LocalFileHandle) = $f(LocalFilesystem(), PlatformPath(finalpath(hdl)))
 end

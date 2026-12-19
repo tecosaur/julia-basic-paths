@@ -97,10 +97,13 @@ macro p_str(raw_path::String, flags...)
     else
         :(component($pathkind, $(esc(val)), $site))
     end
-    literal(text::AbstractString) = if isempty(components)
-        parseliteral(pathkind, text)
+    purekind = if isempty(flags) PlatformPath else pathkind end
+    literal(text::AbstractString) = if !isempty(components)
+        :(literalcomponent(P, $(parse(purekind, text)), $(String(text))))
+    elseif isempty(flags)
+        LocalFilepath(parseliteral(purekind, text))
     else
-        :(literalcomponent(P, $(parse(puretype(pathkind), text)), $(String(text))))
+        parseliteral(purekind, text)
     end
     while idx < ncodeunits(path)
         if escaped
@@ -159,7 +162,7 @@ macro p_str(raw_path::String, flags...)
         first(components)
     else
         :(let base = $(first(components))
-              P = puretype(base)
+              P = puretype(genericpath(base))
               joinpath(base, $(components[2:end]...))
           end)
     end
@@ -173,22 +176,23 @@ end
 # Literal components
 
 """
-    parseliteral(K::Type{<:PlainPath}, text::AbstractString) -> K
+    parseliteral(P::Type{<:PlainPath}, text::AbstractString) -> P
 
-Parse `text`, written in a path literal, as a `K`.
+Parse `text`, written in a path literal, as the pure path type `P`.
 
 Unlike `parse`, for which a root is its own parent, going above the root is an
 `ArgumentError`: in a literal it can only be a mistake.
 """
-function parseliteral(::Type{K}, text::AbstractString) where {K}
-    P = puretype(K)
+function parseliteral(::Type{P}, text::AbstractString) where {P}
     prefix = rootprefix(P, text)
-    isempty(prefix) && return parse(K, text)
+    isempty(prefix) && return parse(P, text)
     rest = parse(P, lstrip(==('/'), chopprefix(text, prefix)))
     first(rest) == pseudoparent(P) &&
         throw(ArgumentError("The path literal p\"$text\" goes above its root with `$(pseudoparent(P))`. Remove the surplus `$(pseudoparent(P))` segments; a root has no parent."))
-    joinpath(parse(K, prefix), rest)
+    joinpath(parse(P, prefix), rest)
 end
+
+puretype(::GenericPlainPath{P}) where {P} = P
 
 literalcomponent(::Type{P}, parsed::P, ::String) where {P} = parsed
 literalcomponent(::Type{P}, _, text::String) where {P} = parse(P, text)
@@ -214,7 +218,7 @@ function component(::Type{P}, segments::AbstractVector{<:AbstractString}, site) 
 end
 
 function component(::Type{P}, path::PlainPath, site) where {P}
-    puretype(path) === P ||
+    puretype(genericpath(path)) === P ||
         throw(ArgumentError("Cannot interpolate `\$$(site.name)`, a $(typeof(path)), into a path of $(P)s. Convert it to a $P, or interpolate its segments as strings."))
     checkstandalone(path, site)
     path

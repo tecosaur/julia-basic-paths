@@ -32,27 +32,27 @@ Base.isopen(h::LocalFileHandle) = h.open
 
 filesystem(::LocalFileHandle) = LocalFilesystem()
 
-const PureLocalFilepath = @static if Sys.iswindows()
+const PlatformPath = @static if Sys.iswindows()
     WindowsPath
 else
     PosixPath
 end
 
 """
-    LocalFilepath (alias for FilePath{LocalFilesystem, $PureLocalFilepath, LocalFileHandle})
+    LocalFilepath (alias for FilePath{LocalFilesystem, $PlatformPath, LocalFileHandle})
 
 Filesystem path referring to a location on the local filesystem.
 
 This type supports pure path manipulation independently of filesystem state.
 """
-const LocalFilepath = FilePath{LocalFilesystem, PureLocalFilepath, LocalFileHandle}
+const LocalFilepath = FilePath{LocalFilesystem, PlatformPath, LocalFileHandle}
 
-LocalFilepath(path::PureLocalFilepath) = FilePath(LocalFilesystem(), path)
-LocalFilepath(path::AbstractString) = LocalFilepath(PureLocalFilepath(path))
-LocalFilepath(components::AbstractVector{<:AbstractString}) = LocalFilepath(PureLocalFilepath(components))
+LocalFilepath(path::PlatformPath) = FilePath(LocalFilesystem(), path)
+LocalFilepath(path::AbstractString) = LocalFilepath(PlatformPath(path))
+LocalFilepath(components::AbstractVector{<:AbstractString}) = LocalFilepath(PlatformPath(components))
 
 function Base.parse(::Type{LocalFilepath}, str::AbstractString)
-    LocalFilepath(parse(PureLocalFilepath, str))
+    LocalFilepath(parse(PlatformPath, str))
 end
 
 function Base.show(io::IO, path::LocalFilepath)
@@ -64,7 +64,7 @@ function Base.show(io::IO, path::LocalFilepath)
     print(io, '"')
 end
 
-const LocalRelpath = RelativePath{LocalFileHandle, PureLocalFilepath}
+const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 
 # Helpers shared by the platform backends
 
@@ -76,17 +76,17 @@ end
 
 function joinname(dir::LocalFilepath, name::AbstractString)
     gdir = genericpath(dir)
-    gdir.data == pseudoself(PureLocalFilepath) &&
-        return LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(String(name), 0, 0)))
+    gdir.data == pseudoself(PlatformPath) &&
+        return LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(String(name), 0, 0)))
     dlen, nlen = ncodeunits(gdir.data), ncodeunits(name)
-    sep = dlen + (codeunit(gdir.data, dlen) != separatorbyte(PureLocalFilepath))
+    sep = dlen + (codeunit(gdir.data, dlen) != separatorbyte(PlatformPath))
     out = Base._string_n(sep + nlen)
     GC.@preserve out gdir name begin
         unsafe_copyto!(pointer(out), pointer(gdir.data), dlen)
-        unsafe_store!(pointer(out, sep), separatorbyte(PureLocalFilepath))
+        unsafe_store!(pointer(out, sep), separatorbyte(PlatformPath))
         unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
     end
-    LocalFilepath(PureLocalFilepath(GenericPlainPath{PureLocalFilepath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
+    LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
 end
 
 # Platform-specific implementations of the AbstractFilesystem interface
