@@ -467,6 +467,63 @@ Base.stat(::StubFilesystem, path::PosixPath) = stat(String(path))
     @test_throws MethodError handle(Paths.FilePath(fs, P("/a")))
 end
 
+struct KeyValueFilesystem <: Paths.AbstractFilesystem{Paths.PathHandle{KeyValueFilesystem, PosixPath}}
+    objects::Dict{String, String}
+end
+
+objectkey(path::PosixPath) = chopprefix(String(path), "/")
+isprefix(fs::KeyValueFilesystem, key) = isempty(key) || any(startswith(key * "/"), keys(fs.objects))
+
+function Base.stat(fs::KeyValueFilesystem, path::PosixPath)
+    key = objectkey(path)
+    mode, size = if haskey(fs.objects, key)
+        Base.Filesystem.S_IFREG | 0o644, ncodeunits(fs.objects[key])
+    elseif isprefix(fs, key)
+        Base.Filesystem.S_IFDIR | 0o755, 0
+    else
+        throw(SystemError("stat", Libc.ENOENT, String(path)))
+    end
+    Base.Filesystem.StatStruct(String(path), UInt(0), UInt(0), UInt(mode), 1, UInt(0), UInt(0), UInt(0), Int64(size), Int64(0), Int64(0), 0.0, 0.0, Int32(0))
+end
+
+Base.open(fs::KeyValueFilesystem, path::PosixPath; kwargs...) = IOBuffer(fs.objects[objectkey(path)])
+
+function Paths.children(fs::KeyValueFilesystem, path::PosixPath)
+    key = objectkey(path)
+    isprefix(fs, key) && !haskey(fs.objects, key) || return
+    prefix = if isempty(key) "" else key * "/" end
+    names = unique(first(eachsplit(chopprefix(object, prefix), '/')) for object in keys(fs.objects) if startswith(object, prefix))
+    [Paths.FilePath(fs, joinpath(path, P(String(name)))) for name in sort!(names)]
+end
+
+@testset "a filesystem in three methods" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    fs = KeyValueFilesystem(Dict("readme.md" => "hello", "src/a.jl" => "1 + 1", "src/deep/b.jl" => "2"))
+    root = Paths.FilePath(fs, P("/"))
+    @test root isa Path
+    src = @inferred handle(p"$root/src")
+    @test src isa Paths.PathHandle{KeyValueFilesystem, PosixPath}
+    @test Paths.filesystem(src) === fs && isopen(src) && isnothing(close(src))
+    @test handle(p"$root/missing") isa Paths.PathHandle
+    @test errno(() -> stat(handle(p"$root/missing"))) == Libc.ENOENT
+    @test isdir(src) && !isfile(src) && filesize(handle(p"$root/readme.md")) == 5
+    @test read(p"$root/readme.md", String) == read(handle(p"$root/readme.md"), String) == "hello"
+    @test read(Paths.RelativePath(src, P("deep/b.jl")), String) == "2"
+    @test read(handle(src, P("a.jl")), String) == "1 + 1"
+    @test stat(src, P("a.jl")).size == stat(p"$root/src/a.jl").size == 5
+    @test lstat(src, P("a.jl")).size == 5
+    @test [String(basename(child)) for child in Paths.children(src)] == ["a.jl", "deep"]
+    @test [String(basename(child)) for child in Paths.children(src, P("deep"))] == ["b.jl"]
+    @test isnothing(Paths.children(p"$root/readme.md"))
+    @test mapreducepath(_ -> 1, +, root) == 6
+    @test mapreducepath(_ -> 0, filesize, +, root) == 11
+    @test mapreducepath(_ -> 1, +, src) == 4
+    @test errno(() -> mkdir(p"$root/new")) == errno(() -> mkdir(src, P("new"))) == Libc.EOPNOTSUPP
+    @test errno(() -> Base.rename(Paths.RelativePath(src, P("a.jl")), p"$root/b.jl")) == Libc.EOPNOTSUPP
+    @test errno(() -> hardlink(p"$root/readme.md", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
+    @test errno(() -> symlink("a.jl", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
+end
+
 @testset "predicates on paths" begin
     fs = Paths.MemoryFilesystem()
     M(s) = Paths.MemoryFilepath(fs, s)

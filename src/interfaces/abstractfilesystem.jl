@@ -66,6 +66,10 @@ a descriptor, an object ID, a key. `handle` may verify that the resource exists,
 or leave that to be found at first use. Where a handle holds something to
 release, it also implements `isopen` and `close`.
 
+A filesystem with nothing more than a path to refer to a resource by can name
+[`PathHandle`](@ref) as its handle type. It then implements only `stat`, `open`
+and `children` for itself and a path, with `children` returning `FilePath`s.
+
 From these come `read`, and for a handle the predicates and accessors that are
 derived from `stat`:
 
@@ -111,7 +115,7 @@ Directories may be implicit, existing only as the prefix of what they contain:
 `mkdir` may then do nothing, and an empty directory may not be representable.
 `children` may be unsupported. `rename` is atomic where it is implemented at all.
 """
-abstract type AbstractFileHandle{F<:AbstractFilesystem, H} <: AbstractHandle{H} end
+abstract type AbstractFileHandle{F, H} <: AbstractHandle{H} end # `F` cannot be bounded: a filesystem may name a handle of itself
 
 # API generics
 

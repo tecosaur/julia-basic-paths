@@ -124,3 +124,58 @@ Base.lstat(path::LocatedPath) = lstat(base(path), path.path)
 Base.islink(path::LocatedPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
 Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
+
+# A handle that is a path
+
+"""
+    PathHandle{F, P <: PlainPath} <: AbstractFileHandle{F, PathHandle{F, P}}
+
+A handle that is the filesystem `fs` and the full `path` of a resource within
+it, for filesystems that have no other way to refer to one.
+
+A filesystem that names `PathHandle{F, P}` as its handle type implements each
+operation for itself and a `P` only. `handle` then performs no lookup, every
+operation on a `PathHandle` is that operation on its `fs` and `path`, and every
+operation from one joins the relative path onto its own.
+
+# Examples
+
+```julia
+struct KeyValueFilesystem <: AbstractFilesystem{PathHandle{KeyValueFilesystem, PosixPath}}
+    objects::Dict{String, Vector{UInt8}}
+end
+```
+"""
+struct PathHandle{F, P <: PlainPath{Unhandleable}} <: AbstractFileHandle{F, PathHandle{F, P}}
+    fs::F
+    path::P
+end
+
+filesystem(hdl::PathHandle) = hdl.fs
+
+handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false) where {F, P <: PlainPath{Unhandleable}} =
+    PathHandle(fs, path)
+
+for f in (:children, :(Base.stat), :(Base.lstat), :(Base.open))
+    @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
+end
+
+for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
+          :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
+end
+
+Base.symlink(target::AbstractString, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
+    symlink(target, hdl.fs, joinpath(hdl.path, path))
+
+# Operations with two ends, either of which may be a `PathHandle`
+
+located(fs::AbstractFilesystem, path::AbstractPath) = fs, path
+located(hdl::PathHandle, path::AbstractPath) = hdl.fs, joinpath(hdl.path, path)
+
+for f in (:rename, :hardlink)
+    @eval Base.$f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath) =
+        Base.$f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...)
+    @eval Base.$f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath) =
+        Base.$f(fs, path, hdl.fs, joinpath(hdl.path, topath))
+end
