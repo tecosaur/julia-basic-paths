@@ -196,7 +196,7 @@ end
     @test (@inferred Paths.FilePath(fs, P("/a"))) isa Paths.MemoryFilepath
     @test handleof(p"/a") == Paths.LocalFileHandle
     @test handleof(M("/a")) == handleof(handle(M("/"))) == Paths.MemoryFileHandle
-    @test handleof(Paths.RelativePath(handle(M("/")), M("a"))) == Paths.MemoryFileHandle
+    @test handleof(Paths.RelativePath(handle(M("/")), P("a"))) == Paths.MemoryFileHandle
     @test_throws MethodError Paths.FilePath{Paths.LocalFilesystem, PosixPath, Paths.MemoryFileHandle}(Paths.LocalFilesystem(), P("/a"))
     @test Paths.filesystem(parent(M("/a/b"))) === Paths.filesystem(root(M("/a/b"))) === fs
     @test Paths.filesystem(joinpath(M("/a"), P("b"))) === Paths.filesystem(joinpath(M("/a"), M("b"))) === fs
@@ -244,7 +244,9 @@ if Sys.islinux()
             @test isreadable(afile) && !isexecutable(afile)
             close(afile)
             @test_throws ArgumentError isreadable(afile)
-            @test_throws MethodError isreadable(root)
+            @test isreadable(root) && isexecutable(root)
+            @test isreadable(h, P("a.txt")) && !isexecutable(Paths.RelativePath(h, P("a.txt")))
+            @test !isreadable(parse(Paths.LocalFilepath, joinpath(d, "nope")))
             access = Dict(bname(e) => (isreadable(e), isexecutable(e)) for e in Paths.children(h))
             @test access["a.txt"] == (true, false)
             @test access["sub"] == (true, true)
@@ -291,6 +293,32 @@ if Sys.islinux()
             @test mapreducepath(_ -> 0, e -> if isfile(e) open(io -> length(read(io)), e) else 0 end, +, root) == 9
             sub = only(handle(e) for e in Paths.children(h) if bname(e) == "sub")
             @test isdir(sub)
+            lfs = Paths.LocalFilesystem()
+            pure(parts...) = P(joinpath(d, parts...))
+            located(parts...) = parse(Paths.LocalFilepath, joinpath(d, parts...))
+            before = openfds()
+            @test stat(located("sub", "b.txt")).size == stat(lfs, pure("sub", "b.txt")).size == 2
+            @test stat(h, P("sub/b.txt")).size == stat(Paths.RelativePath(h, P("sub/b.txt"))).size == stat(sub, P("b.txt")).size == 2
+            @test islink(lstat(located("linkfile"))) && islink(lstat(h, P("linkfile"))) && !islink(stat(located("linkfile")))
+            @test read(located("sub", "b.txt"), String) == read(Paths.RelativePath(sub, P("b.txt")), String) == "yy"
+            @test open(io -> read(io, String), lfs, pure("a.txt")) == open(io -> read(io, String), h, P("a.txt")) == "x"
+            @test map(bname, Paths.children(lfs, pure("sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
+            @test only(String(Paths.relpath(e)) for e in Paths.children(Paths.RelativePath(h, P("sub")))) == "sub/b.txt"
+            @test_throws SystemError stat(located("nope"))
+            @test_throws ArgumentError Paths.RelativePath(h, pure("a.txt"))
+            @test Paths.RelativePath(h, P("a.txt")) isa Paths.LocalRelpath
+            @test openfds() == before
+            write(located("written.txt"), "data")
+            @test read(joinpath(d, "written.txt"), String) == "data"
+            rm(joinpath(d, "written.txt"))
+            @test open(io -> sprint(show, io), located("a.txt")) == "IOStream($(joinpath(d, "a.txt")))"
+            readable = handle(located("a.txt"); read = true)
+            @test read(readable, String) == "x"
+            @test read(handle(h, P("a.txt"); read = true), String) == "x"
+            @test_throws SystemError handle(located("nope"))
+            close(readable)
+            GC.gc()
+            @test openfds() == before
             close(sub)
             close(h)
             @test openfds() == fds
@@ -350,13 +378,29 @@ end
     open(io -> (seek(io, 2); write(io, "ORT")), handle(M("/new.txt")); read = true, write = true)
     @test read(M("/new.txt"), String) == "shORT"
     sub = handle(M("/sub"))
-    @test open(io -> read(io, String), Paths.RelativePath(sub, M("b.txt"))) == "yy"
-    @test open(io -> read(io, String), handle(Paths.RelativePath(sub, M("../a.txt")))) == "x"
-    @test map(bname, Paths.children(Paths.RelativePath(h, M("sub")))) == ["b.txt"]
-    @test String(parent(only(Paths.children(Paths.RelativePath(h, M("sub")))))) == "sub"
-    @test String(Paths.relpath(only(Paths.children(Paths.RelativePath(h, M("sub")))))) == "sub/b.txt"
+    @test open(io -> read(io, String), Paths.RelativePath(sub, P("b.txt"))) == "yy"
+    @test open(io -> read(io, String), handle(Paths.RelativePath(sub, P("../a.txt")))) == "x"
+    @test map(bname, Paths.children(Paths.RelativePath(h, P("sub")))) == ["b.txt"]
+    @test String(parent(only(Paths.children(Paths.RelativePath(h, P("sub")))))) == "sub"
+    @test String(Paths.relpath(only(Paths.children(Paths.RelativePath(h, P("sub")))))) == "sub/b.txt"
+    @test_throws ArgumentError Paths.RelativePath(sub, P("/a.txt"))
+    @test Paths.RelativePath(sub, P("b.txt")) isa Paths.MemoryRelpath
+    @test filesize(handle(fs, P("/sub/b.txt"))) == filesize(handle(sub, P("b.txt"))) == 2
+    @test stat(fs, P("/sub/b.txt")).size == stat(sub, P("b.txt")).size == stat(M("/sub/b.txt")).size == 2
+    @test stat(Paths.RelativePath(sub, P("b.txt"))).size == 2
+    @test islink(lstat(fs, P("/linkfile"))) && islink(lstat(h, P("linkfile"))) && islink(lstat(M("/linkfile")))
+    @test !islink(stat(M("/linkfile"))) && !islink(lstat(M("/a.txt")))
+    @test open(io -> read(io, String), fs, P("/sub/b.txt")) == open(io -> read(io, String), sub, P("b.txt")) == "yy"
+    @test read(Paths.RelativePath(sub, P("b.txt")), String) == read(handle(M("/sub/b.txt")), String) == "yy"
+    @test map(bname, Paths.children(fs, P("/sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
+    write(Paths.RelativePath(sub, P("c.txt")), "new")
+    @test read(M("/sub/c.txt"), String) == "new"
+    rm(M("/sub/c.txt"))
+    @test_throws ArgumentError stat(fs, P("sub/b.txt"))
+    @test errno(() -> stat(M("/nope"))) == errno(() -> stat(h, P("nope"))) == Libc.ENOENT
     close(sub)
     @test_throws ArgumentError Paths.children(sub)
+    @test_throws ArgumentError stat(sub, P("b.txt"))
     @test_throws ArgumentError stat(sub)
     @test_throws ArgumentError handle(M("relative"))
     hardlink(M("/a.txt"), M("/a2.txt"))
@@ -426,7 +470,7 @@ if Sys.iswindows()
         close(fh)
 
         # closing a stream opened over a handle must not close the shared OS handle
-        fh = handle(f, UInt32(Paths.GENERIC_READ))
+        fh = handle(f; read = true)
         io = open(fh; read = true)
         @test read(io, String) == "hello"
         close(io)
@@ -493,18 +537,18 @@ if Sys.iswindows()
 
         # relative paths resolve against the pinned parent handle
         h = handle(dir)
-        rel = Paths.LocalRelpath(h, Paths.LocalFilepath("a.txt"))
+        rel = Paths.RelativePath(h, WindowsPath("a.txt"))
         hr = handle(rel)
         @test filesize(hr) == 5
         close(hr)
         io = open(rel; read = true)
         @test read(io, String) == "hello"
         close(io)
-        deep = Paths.LocalRelpath(h, Paths.LocalFilepath("sub/b.txt"))
+        deep = Paths.RelativePath(h, WindowsPath("sub/b.txt"))
         io = open(deep; read = true)
         @test read(io, String) == "world"
         close(io)
-        subrel = Paths.LocalRelpath(h, Paths.LocalFilepath("sub"))
+        subrel = Paths.RelativePath(h, WindowsPath("sub"))
         @test basename.(collect(Paths.children(subrel))) == ["b.txt"]
         close(h)
 

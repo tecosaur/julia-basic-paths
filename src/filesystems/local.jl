@@ -64,7 +64,7 @@ function Base.show(io::IO, path::LocalFilepath)
     print(io, '"')
 end
 
-const LocalRelpath = RelativePath{LocalFileHandle, LocalFilepath}
+const LocalRelpath = RelativePath{LocalFileHandle, PureLocalFilepath}
 
 # Helpers shared by the platform backends
 

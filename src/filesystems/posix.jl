@@ -4,7 +4,7 @@ const O_PATH = 0x00200000
 const AT_FDCWD = -100
 const AT_SYMLINK_NOFOLLOW = 0x100
 
-using Base.Filesystem: JL_O_RDONLY, JL_O_DIRECTORY, JL_O_NOFOLLOW, JL_O_CLOEXEC
+using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC
 
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
@@ -14,8 +14,16 @@ function openat(dirfd::RawFD, name, flags::Integer)
     finalizer(close, LocalFileHandle(fd, flags, true))
 end
 
-handle(path::LocalFilepath, flags::Integer = O_PATH) = openat(RawFD(AT_FDCWD), path, flags)
-handle(rel::LocalRelpath, flags::Integer = O_PATH) = (checkopen(rel.parent); openat(rel.parent.fd, rel.path, flags))
+const LocalBase = Union{LocalFilesystem, LocalFileHandle}
+
+dirfd(::LocalFilesystem) = RawFD(AT_FDCWD)
+dirfd(hdl::LocalFileHandle) = (checkopen(hdl); hdl.fd)
+
+accessflags(read::Bool, write::Bool) =
+    if read && write JL_O_RDWR elseif write JL_O_WRONLY elseif read JL_O_RDONLY else O_PATH end
+
+handle(base::LocalBase, path::PureLocalFilepath; read::Bool = false, write::Bool = false) =
+    openat(dirfd(base), path, accessflags(read, write))
 
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
@@ -73,28 +81,26 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
     flags
 end
 
+const STREAM_NAME = "<LocalFilesystem>" # spares `fdio` formatting a name from the descriptor
+
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     flags = openflags(; kwargs...)
-    io = if hdl.flags == flags
-        fdio(reinterpret(Int32, hdl.fd), false)
-    else
-        fdio(reinterpret(Int32, reopen(hdl, flags).fd), true)
-    end
+    fd, own = if hdl.flags == flags; (hdl.fd, false) else (reopen(hdl, flags).fd, true) end
+    io = fdio(STREAM_NAME, reinterpret(Int32, fd), own)
     io._dolock = lock
     io
 end
 
-function openio(dirfd::RawFD, name; lock::Bool = true, kwargs...)
+function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, kwargs...)
     flags = openflags(; kwargs...) | JL_O_CLOEXEC
     fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint, 0o666::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
-    io = fdio(reinterpret(Int32, fd), true)
+    io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
     io
 end
 
-Base.open(rel::LocalRelpath; kwargs...) = (checkopen(rel.parent); openio(rel.parent.fd, rel.path; kwargs...))
-Base.open(path::LocalFilepath; kwargs...) = openio(RawFD(AT_FDCWD), path; kwargs...)
+Base.open(base::LocalBase, path::PureLocalFilepath; kwargs...) = openio(dirfd(base), path, String(path); kwargs...)
 
 # Stat
 
@@ -144,6 +150,16 @@ function Base.stat(path::LocalFileHandle)
     err < 0 && throw(SystemError("fstat"))
     statinterpret("<LocalFileHandle>", statbuf[], err)
 end
+
+function statat(dirfd::RawFD, name, flags::Integer, desc::String)
+    statbuf = Ref{StatForm}()
+    err = @ccall fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
+    err < 0 && throw(SystemError("fstatat"))
+    statinterpret(desc, statbuf[], err)
+end
+
+Base.stat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, 0, String(path))
+Base.lstat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
 Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
 
@@ -245,7 +261,8 @@ end
 Base.basename(entry::DirEntry) = String(entryname(entry))
 relpath(entry::DirEntry) = joinname(entry.reader.dir, entryname(entry))
 Base.parent(entry::DirEntry) = entry.reader.dir
-handle(entry::DirEntry, flags::Integer = O_PATH) = openat(entry.reader.fd, entryname(entry), flags)
+handle(entry::DirEntry; read::Bool = false, write::Bool = false) =
+    openat(entry.reader.fd, entryname(entry), accessflags(read, write))
 Base.open(entry::DirEntry; kwargs...) = openio(entry.reader.fd, entryname(entry); kwargs...)
 
 function Base.show(io::IO, entry::DirEntry)
@@ -261,9 +278,9 @@ function opendir(dirfd::RawFD, name, dir::LocalFilepath)
     nothing
 end
 
-children(path::LocalFilepath) = opendir(RawFD(AT_FDCWD), path, LocalFilepath("."))
-children(dir::LocalFileHandle) = (checkopen(dir); opendir(dir.fd, ".", LocalFilepath(".")))
-children(rel::LocalRelpath) = (checkopen(rel.parent); opendir(rel.parent.fd, rel.path, rel.path))
+children(::LocalFilesystem, path::PureLocalFilepath) = opendir(RawFD(AT_FDCWD), path, LocalFilepath("."))
+children(dir::LocalFileHandle, path::PureLocalFilepath) = opendir(dirfd(dir), path, LocalFilepath(path))
+children(dir::LocalFileHandle) = opendir(dirfd(dir), ".", LocalFilepath("."))
 children(entry::DirEntry) = opendir(entry.reader.fd, entryname(entry), relpath(entry))
 
 const DENT_RECLEN_OFFSET = sizeof(UInt64) + sizeof(UInt64)
@@ -331,38 +348,19 @@ for (func, dtval) in ((:isfifo, :fifo),
     end
 end
 
-Base.stat(entry::DirEntry) = fstatat(entry, 0)
-Base.lstat(entry::DirEntry) = fstatat(entry, AT_SYMLINK_NOFOLLOW)
-
-# The generic `lstat` resolves through `handle`, which follows a final symlink; `O_NOFOLLOW` pins the link itself
-function Base.lstat(path::LocalFilepath)
-    hdl = handle(path, O_PATH | JL_O_NOFOLLOW)
-    try
-        stat(hdl)
-    finally
-        close(hdl)
-    end
-end
-
-function fstatat(entry::DirEntry, flags::Integer)
-    statbuf = Ref{StatForm}()
-    err = @ccall fstatat(entry.reader.fd::RawFD, entryname(entry)::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
-    err < 0 && throw(SystemError("fstatat"))
-    statinterpret("<DirEntry>", statbuf[], err)
-end
+Base.stat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), 0, "<DirEntry>")
+Base.lstat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), AT_SYMLINK_NOFOLLOW, "<DirEntry>")
 
 # Extra methods: filesystem details
 
+function accessat(dirfd::RawFD, name, mode::Integer, flags::Integer)
+    ret = @ccall faccessat(dirfd::RawFD, name::Ptr{UInt8}, mode::Cint, flags::Cint)::Int32
+    ret ∉ (0, -1) && throw(SystemError("faccessat"))
+    iszero(ret)
+end
+
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
-    @eval function Base.$f(hdl::LocalFileHandle)
-        checkopen(hdl)
-        ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, $mode::Cint, AT_EMPTY_PATH::Cint)::Int32
-        ret ∉ (0, -1) && throw(SystemError("faccessat"))
-        ret == 0
-    end
-    @eval function Base.$f(entry::DirEntry)
-        ret = @ccall faccessat(entry.reader.fd::RawFD, entryname(entry)::Ptr{UInt8}, $mode::Cint, 0::Cint)::Int32
-        ret ∉ (0, -1) && throw(SystemError("faccessat"))
-        ret == 0
-    end
+    @eval Base.$f(hdl::LocalFileHandle) = accessat(dirfd(hdl), "", $mode, AT_EMPTY_PATH)
+    @eval Base.$f(base::LocalBase, path::PureLocalFilepath) = accessat(dirfd(base), path, $mode, 0)
+    @eval Base.$f(entry::DirEntry) = accessat(entry.reader.fd, entryname(entry), $mode, 0)
 end

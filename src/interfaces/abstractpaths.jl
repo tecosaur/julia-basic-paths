@@ -29,9 +29,25 @@ isabsolute(path::AbstractPath{T}) -> Bool
 """
 abstract type AbstractPath{S, H <: AbstractHandle} <: AbstractResolvable{H} end
 
-struct RelativePath{H <: AbstractHandle, P <: AbstractPath{<:Any, H}} <: AbstractResolvable{H}
+"""
+    RelativePath{H <: AbstractHandle, P <: AbstractPath} <: AbstractResolvable{H}
+    RelativePath(parent::AbstractHandle, path::AbstractPath)
+
+The pure, relative `path` located beneath the directory that `parent` is a
+handle to.
+
+An absolute `path` is an `ArgumentError`, as resolving it would ignore `parent`.
+Resolution is not otherwise confined to `parent`: a `path` may lead out of it
+through parent segments or symbolic links.
+"""
+struct RelativePath{H <: AbstractHandle, P <: AbstractPath{<:Any, Unhandleable}} <: AbstractResolvable{H}
     parent::H
     path::P
+    function RelativePath(parent::H, path::P) where {H <: AbstractHandle, P <: AbstractPath{<:Any, Unhandleable}}
+        isabsolute(path) &&
+            throw(ArgumentError("Cannot locate the absolute path $path relative to a handle, as the handle would be ignored. Use a relative path, or resolve $path within the filesystem itself."))
+        new{H, P}(parent, path)
+    end
 end
 
 """

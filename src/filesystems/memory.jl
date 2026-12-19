@@ -54,6 +54,8 @@ end
 Base.show(io::IO, fs::MemoryFilesystem) =
     print(io, "MemoryFilesystem(", length(fs.dirs), " dirs, ", length(fs.files), " files, ", length(fs.symlinks), " symlinks)")
 
+const MemoryBase = Union{MemoryFilesystem, MemoryFileHandle}
+
 filesystem(hdl::MemoryFileHandle) = hdl.fs
 Base.isopen(hdl::MemoryFileHandle) = hdl.open
 Base.close(hdl::MemoryFileHandle) = (hdl.open = false; nothing)
@@ -71,7 +73,7 @@ const MemoryFilepath = FilePath{MemoryFilesystem, PosixPath, MemoryFileHandle}
 
 MemoryFilepath(fs::MemoryFilesystem, path::AbstractString) = FilePath(fs, PosixPath(path))
 
-const MemoryRelpath = RelativePath{MemoryFileHandle, MemoryFilepath}
+const MemoryRelpath = RelativePath{MemoryFileHandle, PosixPath}
 
 function Base.convert(::Type{MemoryFilepath}, hdl::MemoryFileHandle)
     segments = String[]
@@ -138,18 +140,33 @@ function existing(node::Union{UInt, Nothing})
     node
 end
 
-resolve(fs::MemoryFilesystem, node::UInt, path::PlainPath) = @lock fs.lock existing(follow(fs, lookup(fs, node, path)))
 resolve(fs::MemoryFilesystem, node::UInt) = @lock fs.lock existing(follow(fs, node))
 
-function handle(path::MemoryFilepath)
-    isabsolute(path) || throw(ArgumentError("Only an absolute path can be resolved to a handle, got $path"))
-    MemoryFileHandle(path.fs, resolve(path.fs, ROOT_NODE, path), true)
+# The filesystem and the node within it that `path` is looked up from
+function origin(fs::MemoryFilesystem, path::PosixPath)
+    isabsolute(path) ||
+        throw(ArgumentError("Cannot resolve the relative path $path from a MemoryFilesystem. Use an absolute path, or a `RelativePath` from a handle."))
+    fs, ROOT_NODE
 end
 
-function handle(rel::MemoryRelpath)
-    checkopen(rel.parent)
-    MemoryFileHandle(rel.parent.fs, resolve(rel.parent.fs, rel.parent.node, rel.path), true)
+origin(hdl::MemoryFileHandle, ::PosixPath) = (checkopen(hdl); (hdl.fs, hdl.node))
+
+"""
+    locate(base::MemoryBase, path::PosixPath, [followlink::Bool = true]) -> UInt
+
+The node that `path` leads to from `base`, through a final symbolic link when
+`followlink` is set. Throws a `SystemError` (`ENOENT`) if there is none.
+"""
+function locate(base::MemoryBase, path::PosixPath, followlink::Bool = true)
+    fs, start = origin(base, path)
+    @lock fs.lock begin
+        node = lookup(fs, start, path)
+        existing(if followlink follow(fs, node) else node end)
+    end
 end
+
+handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = false) =
+    MemoryFileHandle(first(origin(base, path)), locate(base, path), true)
 
 # Directory entries
 
@@ -169,7 +186,8 @@ filesystem(entry::MemoryDirEntry) = entry.dir.fs
 Base.basename(entry::MemoryDirEntry) = @lock filesystem(entry).lock filesystem(entry).names[entry.node]
 relpath(entry::MemoryDirEntry) = joinpath(entry.dir, PosixPath(basename(entry)))
 Base.parent(entry::MemoryDirEntry) = entry.dir
-handle(entry::MemoryDirEntry) = MemoryFileHandle(filesystem(entry), resolve(filesystem(entry), entry.node), true)
+handle(entry::MemoryDirEntry; read::Bool = false, write::Bool = false) =
+    MemoryFileHandle(filesystem(entry), resolve(filesystem(entry), entry.node), true)
 
 function Base.show(io::IO, entry::MemoryDirEntry)
     print(io, "MemoryDirEntry(")
@@ -184,9 +202,9 @@ function entries(fs::MemoryFilesystem, node::UInt, dir::MemoryFilepath)
     end
 end
 
-children(path::MemoryFilepath) = entries(path.fs, resolve(path.fs, ROOT_NODE, path), MemoryFilepath(path.fs, pseudoself(PosixPath)))
+children(fs::MemoryFilesystem, path::PosixPath) = entries(fs, locate(fs, path), MemoryFilepath(fs, pseudoself(PosixPath)))
+children(hdl::MemoryFileHandle, path::PosixPath) = entries(hdl.fs, locate(hdl, path), FilePath(hdl.fs, path))
 children(hdl::MemoryFileHandle) = (checkopen(hdl); entries(hdl.fs, hdl.node, MemoryFilepath(hdl.fs, pseudoself(PosixPath))))
-children(rel::MemoryRelpath) = (checkopen(rel.parent); entries(rel.parent.fs, resolve(rel.parent.fs, rel.parent.node, rel.path), rel.path))
 children(entry::MemoryDirEntry) = entries(filesystem(entry), resolve(filesystem(entry), entry.node), relpath(entry))
 
 # Stat
@@ -208,6 +226,8 @@ function statnode(fs::MemoryFilesystem, node::UInt, desc::String)
 end
 
 Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); statnode(hdl.fs, hdl.node, "<MemoryFileHandle>"))
+Base.stat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path), String(path))
+Base.lstat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path, false), String(path))
 Base.stat(entry::MemoryDirEntry) = statnode(filesystem(entry), resolve(filesystem(entry), entry.node), "<MemoryDirEntry>")
 Base.lstat(entry::MemoryDirEntry) = statnode(filesystem(entry), entry.node, "<MemoryDirEntry>")
 Base.islink(entry::MemoryDirEntry) = islink(lstat(entry))
@@ -259,92 +279,97 @@ Base.open(hdl::MemoryFileHandle; lock::Bool = true, kwargs...) =
     (checkopen(hdl); openio(hdl.fs, hdl.node, Base.open_flags(; kwargs...)))
 Base.open(entry::MemoryDirEntry; lock::Bool = true, kwargs...) =
     openio(filesystem(entry), resolve(filesystem(entry), entry.node), Base.open_flags(; kwargs...))
-Base.open(rel::MemoryRelpath; lock::Bool = true, kwargs...) =
-    (checkopen(rel.parent); openio(rel.parent.fs, resolve(rel.parent.fs, rel.parent.node, rel.path), Base.open_flags(; kwargs...)))
-
-function Base.open(path::MemoryFilepath; lock::Bool = true, kwargs...)
-    opts = Base.open_flags(; kwargs...)
-    node = @lock path.fs.lock begin
-        found = follow(path.fs, lookup(path.fs, ROOT_NODE, path))
+function Base.open(base::MemoryBase, path::PosixPath; lock::Bool = true, kwargs...)
+    (fs, start), opts = origin(base, path), Base.open_flags(; kwargs...)
+    node = @lock fs.lock begin
+        found = follow(fs, lookup(fs, start, path))
         if !isnothing(found)
             found
         elseif opts.create
-            newfile!(path)
+            newfile!(fs, start, path)
         else
             throw(SystemError("open", Libc.ENOENT))
         end
     end
-    openio(path.fs, node, opts)
+    openio(fs, node, opts)
 end
-
-Base.read(path::MemoryFilepath) = open(read, path)
-Base.read(path::MemoryFilepath, ::Type{String}) = open(io -> read(io, String), path)
-Base.write(path::MemoryFilepath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
 # Mutation
 
-function Base.mkdir(path::MemoryFilepath; mode::Integer = 0o775)
-    @lock path.fs.lock path.fs.dirs[newnode!(path, S_IFDIR | mode)] = UInt[]
-    path
+function Base.mkdir(base::MemoryBase, path::PosixPath; mode::Integer = 0o775)
+    fs, start = origin(base, path)
+    @lock fs.lock fs.dirs[newnode!(fs, start, path, S_IFDIR | mode)] = UInt[]
+    nothing
 end
 
-function Base.symlink(target::AbstractString, link::MemoryFilepath)
-    @lock link.fs.lock link.fs.symlinks[newnode!(link, S_IFLNK | 0o777)] = PosixPath(target)
-    link
+function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
+    fs, start = origin(base, path)
+    @lock fs.lock fs.symlinks[newnode!(fs, start, path, S_IFLNK | 0o777)] = PosixPath(target)
+    nothing
 end
 
-function Base.hardlink(src::MemoryFilepath, dst::MemoryFilepath)
-    @lock src.fs.lock begin
-        node = existing(lookup(src.fs, ROOT_NODE, src))
-        haskey(src.fs.files, node) || throw(SystemError("hardlink", Libc.EPERM))
-        src.fs.files[newnode!(dst, src.fs.modes[node])] = src.fs.files[node]
+function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
+    (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
+    fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))
+    @lock fs.lock begin
+        node = existing(lookup(fs, start, path))
+        haskey(fs.files, node) || throw(SystemError("hardlink", Libc.EPERM))
+        fs.files[newnode!(fs, tostart, topath, fs.modes[node])] = fs.files[node]
     end
-    dst
+    nothing
 end
 
-function Base.touch(path::MemoryFilepath)
-    @lock path.fs.lock begin
-        node = follow(path.fs, lookup(path.fs, ROOT_NODE, path))
+function Base.touch(base::MemoryBase, path::PosixPath)
+    fs, start = origin(base, path)
+    @lock fs.lock begin
+        node = follow(fs, lookup(fs, start, path))
         if isnothing(node)
-            newfile!(path)
+            newfile!(fs, start, path)
         else
-            path.fs.mtimes[node] = time()
+            fs.mtimes[node] = time()
         end
     end
-    path
+    nothing
 end
 
-function Base.rm(path::MemoryFilepath; recursive::Bool = false)
-    @lock path.fs.lock begin
-        node = existing(lookup(path.fs, ROOT_NODE, path))
+function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
+    fs, start = origin(base, path)
+    @lock fs.lock begin
+        node = existing(lookup(fs, start, path))
         node == ROOT_NODE && throw(SystemError("rm", Libc.EBUSY))
-        haskey(path.fs.dirs, node) && !recursive && !isempty(path.fs.dirs[node]) &&
+        haskey(fs.dirs, node) && !recursive && !isempty(fs.dirs[node]) &&
             throw(SystemError("rm", Libc.ENOTEMPTY))
-        filter!(!=(node), path.fs.dirs[path.fs.parents[node]])
-        unlink!(path.fs, node)
+        filter!(!=(node), fs.dirs[fs.parents[node]])
+        unlink!(fs, node)
     end
+    nothing
 end
 
-# Create the node for `path` (whose parent must exist) as a child of its parent directory, holding `fs.lock`.
-function newnode!(path::MemoryFilepath, mode::Integer)
-    fs, dirpath = path.fs, parent(path)
-    isnothing(dirpath) && throw(SystemError("create", Libc.EEXIST))
-    dir = existing(follow(fs, lookup(fs, ROOT_NODE, dirpath)))
+# The directory node and the name within it that `path` denotes from `start`, holding `fs.lock`.
+function slot(fs::MemoryFilesystem, start::UInt, path::PosixPath)
+    dirpath, name = parent(path), basename(path)
+    (isnothing(dirpath) || isnothing(name) || name == pseudoself(PosixPath)) && throw(SystemError("create", Libc.EEXIST))
+    dir = existing(follow(fs, lookup(fs, start, dirpath)))
     haskey(fs.dirs, dir) || throw(SystemError("create", Libc.ENOTDIR))
-    name = basename(path)
+    dir, String(name)
+end
+
+# Create the node that `path` names from `start` (whose parent must exist), holding `fs.lock`.
+function newnode!(fs::MemoryFilesystem, start::UInt, path::PosixPath, mode::Integer)
+    dir, name = slot(fs, start, path)
     any(child -> fs.names[child] == name, fs.dirs[dir]) && throw(SystemError("create", Libc.EEXIST))
     node = fs.nextid
     fs.nextid += 1
     push!(fs.dirs[dir], node)
-    fs.names[node], fs.parents[node], fs.modes[node] = String(name), dir, UInt16(mode)
+    fs.names[node], fs.parents[node], fs.modes[node] = name, dir, UInt16(mode)
     fs.mtimes[node] = fs.ctimes[node] = fs.mtimes[dir] = time()
     node
 end
 
-function newfile!(path::MemoryFilepath)
-    node = newnode!(path, S_IFREG | 0o664)
-    path.fs.files[node] = node
-    path.fs.inodes[node] = UInt8[]
+function newfile!(fs::MemoryFilesystem, start::UInt, path::PosixPath)
+    node = newnode!(fs, start, path, S_IFREG | 0o664)
+    fs.files[node] = node
+    fs.inodes[node] = UInt8[]
     node
 end
 

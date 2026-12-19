@@ -74,3 +74,25 @@ Base.joinpath(a::PlainPath, b::FilePath) =
 
 Base.:(==)(a::T, b::T) where {T <: FilePath} = a.fs === b.fs && a.path == b.path
 Base.hash(path::FilePath, h::UInt) = hash(path.path, hash(path.fs, h))
+
+# Filesystem operations
+
+const LocatedPath = Union{FilePath, RelativePath}
+
+base(path::FilePath) = path.fs
+base(path::RelativePath) = path.parent
+
+for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(path::LocatedPath; kwargs...) = $f(base(path), path.path; kwargs...)
+end
+
+for f in (:mkdir, :touch, :rm)
+    @eval Base.$f(path::LocatedPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
+end
+
+Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
+Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
+
+Base.read(path::LocatedPath) = open(read, path)
+Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
+Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)

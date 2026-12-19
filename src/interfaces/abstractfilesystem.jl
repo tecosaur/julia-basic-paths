@@ -33,41 +33,58 @@ the filesystem `F`.
 
 ## AbstractFilesystem Interface
 
-### Read-only filesystem
+A filesystem implements two families of methods, and everything else is derived
+from them.
+
+The first acts on a `base` and a pure `path` beneath it, where `base` is either
+the filesystem itself (resolving `path` as the filesystem would, from its root)
+or a handle to a directory within it (resolving the relative `path` from there):
 
 ```julia
-open(::AbstractFileHandle; lock, read, write, create, truncate, append) :: IO
-stat(::AbstractFileHandle) :: StatStruct
-children(::AbstractFileHandle) :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
+handle(base, path; read, write) :: AbstractFileHandle
+stat(base, path)                :: StatStruct
+lstat(base, path)               :: StatStruct # of a symbolic link, not its target
+open(base, path; lock, read, write, create, truncate, append) :: IO
+children(base, path)            :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
 ```
 
-**Generic derived methods:**
+The second acts on a handle itself:
 
 ```julia
-# Basic nature
-ispath(::AbstractFileHandle)     :: Bool
-isdir(::AbstractFileHandle)      :: Bool
-isfile(::AbstractFileHandle)     :: Bool
-# Device-specific kinds
-isfifo(::AbstractFileHandle)     :: Bool
-issocket(::AbstractFileHandle)   :: Bool
-ischardev(::AbstractFileHandle)  :: Bool
-isblockdev(::AbstractFileHandle) :: Bool
-# Metadata
-filemode(::AbstractFileHandle)   :: UInt
-filesize(::AbstractFileHandle)   :: Int
-mtime(::AbstractFileHandle)      :: Float64
-ctime(::AbstractFileHandle)      :: Float64
-# Permissions
-issetuid(::AbstractFileHandle)   :: Bool
-issetgid(::AbstractFileHandle)   :: Bool
-issticky(::AbstractFileHandle)   :: Bool
+stat(::AbstractFileHandle)     :: StatStruct
+open(::AbstractFileHandle; lock, read, write, truncate, append) :: IO
+children(::AbstractFileHandle) :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
+isopen(::AbstractFileHandle)   :: Bool
+close(::AbstractFileHandle)
+```
+
+From these, a [`FilePath`](@ref) (a filesystem and a path) and a
+[`RelativePath`](@ref) (a handle and a path) gain `handle`, `stat`, `lstat`,
+`open`, `children`, `read` and `write`, each calling the first family once
+without resolving an intermediate handle. A handle gains `read`, and the
+predicates and accessors that are derived from `stat`:
+
+```julia
+ispath, isdir, isfile, islink, isfifo, issocket, ischardev, isblockdev,
+filemode, filesize, mtime, ctime, uperm, gperm, operm,
+issetuid, issetgid, issticky
 ```
 
 ### Writeable filesystem
 
+A filesystem that can be modified additionally implements, on a `base` and a
+`path`:
+
 ```julia
+mkdir(base, path; mode)
+touch(base, path)
+rm(base, path; recursive)
+symlink(target, base, path)
+hardlink(base, path, tobase, topath)
 ```
+
+A [`FilePath`](@ref) and a [`RelativePath`](@ref) gain the corresponding methods
+from these.
 """
 abstract type AbstractFileHandle{F<:AbstractFilesystem, H} <: AbstractHandle{H} end
 
@@ -100,12 +117,19 @@ end
 Base.lstat(h::AbstractFileHandle) = stat(h)
 Base.islink(h::AbstractFileHandle) = islink(lstat(h))
 
-# Resolvable -> Handle
+Base.read(hdl::AbstractFileHandle) = open(read, hdl)
+Base.read(hdl::AbstractFileHandle, ::Type{T}) where {T} = open(io -> read(io, T), hdl)
 
-# TODO: Emit `depwarn`s telling package authors to work with handles directly
+"""
+    children(path::Path) -> Union{Nothing, iterator of Path}
 
-Base.stat(r::AbstractResolvable{<:AbstractFileHandle}) = stat(handle(r))
-Base.lstat(r::AbstractResolvable{<:AbstractFileHandle}) = lstat(handle(r))
+The entries of the directory that `path` resolves to, or `nothing` if it does
+not resolve to a directory.
+
+!!! note
+     Part of the [`AbstractFilesystem`](@ref) interface.
+"""
+function children end
 
 # Path standard type
 
