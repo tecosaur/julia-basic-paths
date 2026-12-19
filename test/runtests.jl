@@ -239,6 +239,12 @@ if Sys.islinux()
             @test openfds() == fds
             h = handle(root)
             @test mapreducepath(_ -> 1, +, h) == 7
+            @test isreadable(h) && iswritable(h) && isexecutable(h)
+            afile = handle(parse(Paths.LocalFilepath, joinpath(d, "a.txt")))
+            @test isreadable(afile) && !isexecutable(afile)
+            close(afile)
+            @test_throws ArgumentError isreadable(afile)
+            @test_throws MethodError isreadable(root)
             owned = Paths.children(parse(Paths.LocalFilepath, joinpath(d, "sub")))
             @test length(collect(owned)) == 1
             @test_throws ArgumentError first(owned)

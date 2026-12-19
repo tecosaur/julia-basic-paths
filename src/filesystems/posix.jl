@@ -364,32 +364,11 @@ end
 
 # Extra methods: filesystem details
 
-function Base.isexecutable(hdl::Path)
-    checkopen(hdl)
-    X_OK = 0x01
-    ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, X_OK::Cint, AT_EMPTY_PATH::Cint)::Int32
-    if ret ∉ (0, -1)
-        throw(SystemError("faccessat"))
+for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
+    @eval function Base.$f(hdl::LocalFileHandle)
+        checkopen(hdl)
+        ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, $mode::Cint, AT_EMPTY_PATH::Cint)::Int32
+        ret ∉ (0, -1) && throw(SystemError("faccessat"))
+        ret == 0
     end
-    ret == 0
-end
-
-function Base.isreadable(hdl::Path)
-    checkopen(hdl)
-    R_OK = 0x04
-    ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, R_OK::Cint, AT_EMPTY_PATH::Cint)::Int32
-    if ret ∉ (0, -1)
-        throw(SystemError("faccessat"))
-    end
-    ret == 0
-end
-
-function Base.iswritable(hdl::Path)
-    checkopen(hdl)
-    W_OK = 0x02
-    ret = @ccall faccessat(hdl.fd::RawFD, ""::Cstring, W_OK::Cint, AT_EMPTY_PATH::Cint)::Int32
-    if ret ∉ (0, -1)
-        throw(SystemError("faccessat"))
-    end
-    ret == 0
 end
