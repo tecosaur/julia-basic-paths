@@ -439,18 +439,57 @@ end
 end
 
 typegroup
-    struct FrozenFilesystem <: Paths.AbstractFilesystem{FrozenHandle} end
-    struct FrozenHandle <: Paths.AbstractFileHandle{FrozenFilesystem, FrozenHandle} end
+    struct StubFilesystem <: Paths.AbstractFilesystem{StubHandle}
+        readonly::Bool
+    end
+    struct StubHandle <: Paths.AbstractFileHandle{StubFilesystem, StubHandle}
+        fs::StubFilesystem
+    end
 end
 
-@testset "a filesystem without mutation methods" begin
+Paths.filesystem(hdl::StubHandle) = hdl.fs
+Base.isreadonly(fs::StubFilesystem) = fs.readonly
+Base.stat(::StubFilesystem, path::PosixPath) = stat(String(path))
+
+@testset "a filesystem that only implements stat" begin
     errno(f) = try f(); 0 catch e; e.errnum end
-    path, other = Paths.FilePath(FrozenFilesystem(), P("/a")), Paths.FilePath(FrozenFilesystem(), P("/b"))
-    @test errno(() -> mkdir(path)) == errno(() -> touch(path)) == errno(() -> rm(path)) == Libc.EROFS
-    @test errno(() -> Base.rename(path, other)) == Libc.EROFS
-    @test errno(() -> symlink("a", other)) == errno(() -> hardlink(path, other)) == Libc.EOPNOTSUPP
-    @test errno(() -> mkdir(Paths.RelativePath(FrozenHandle(), P("a")))) == Libc.EROFS
-    @test_throws MethodError stat(path)
+    for (readonly, expected) in ((false, Libc.EOPNOTSUPP), (true, Libc.EROFS))
+        fs = StubFilesystem(readonly)
+        path, other, beneath = Paths.FilePath(fs, P("/a")), Paths.FilePath(fs, P("/b")), Paths.RelativePath(StubHandle(fs), P("a"))
+        @test errno(() -> mkdir(path)) == errno(() -> touch(path)) == errno(() -> rm(path)) == expected
+        @test errno(() -> Base.rename(path, other)) == errno(() -> mkdir(beneath)) == expected
+        @test errno(() -> symlink("a", other)) == errno(() -> hardlink(path, beneath)) == expected
+    end
+    fs = StubFilesystem(false)
+    @test lstat(Paths.FilePath(fs, P("/"))).inode == lstat(fs, P("/")).inode == stat("/").inode
+    @test isopen(StubHandle(fs)) && isnothing(close(StubHandle(fs)))
+    @test !isreadonly(Paths.MemoryFilesystem()) && Paths.filesystem(fs) === fs
+    @test_throws MethodError handle(Paths.FilePath(fs, P("/a")))
+end
+
+@testset "predicates on paths" begin
+    fs = Paths.MemoryFilesystem()
+    M(s) = Paths.MemoryFilepath(fs, s)
+    mkdir(M("/d")); write(M("/d/f"), "abc"); symlink("d/f", M("/l")); symlink("nowhere", M("/dangling"))
+    @test isdir(M("/d")) && !isfile(M("/d")) && ispath(M("/d")) && !islink(M("/d"))
+    @test isfile(M("/d/f")) && !isdir(M("/d/f")) && filesize(M("/d/f")) == 3
+    @test islink(M("/l")) && isfile(M("/l")) && !islink(M("/d/f"))
+    @test islink(M("/dangling")) && !ispath(M("/dangling")) && !isfile(M("/dangling"))
+    @test !ispath(M("/nope")) && !isdir(M("/nope")) && !isfile(M("/nope")) && !islink(M("/nope"))
+    @test !isdir(M("/d/f/beneath-a-file"))
+    @test_throws SystemError filesize(M("/nope"))
+    dir = handle(M("/d"))
+    @test isfile(Paths.RelativePath(dir, P("f"))) && !ispath(Paths.RelativePath(dir, P("g")))
+    close(dir)
+    @test_throws ArgumentError isfile(Paths.RelativePath(dir, P("f")))
+    Sys.islinux() && mktempdir() do d
+        root = parse(Paths.LocalFilepath, d)
+        write(joinpath(d, "f"), "abc"); symlink("f", joinpath(d, "l"))
+        @test isdir(root) && ispath(root) && isfile(p"$root/f") && filesize(p"$root/f") == 3
+        @test islink(p"$root/l") && isfile(p"$root/l") && !islink(p"$root/f")
+        @test !ispath(p"$root/nope") && !isdir(p"$root/nope") && !isdir(p"$root/f/beneath")
+        @test mtime(p"$root/f") > 0
+    end
 end
 
 @testset "mutation" begin

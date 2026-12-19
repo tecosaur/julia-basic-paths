@@ -82,18 +82,45 @@ const LocatedPath = Union{FilePath, RelativePath}
 base(path::FilePath) = path.fs
 base(path::RelativePath) = path.parent
 
-for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+# Reading
+
+for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(path::LocatedPath; kwargs...) = $f(base(path), path.path; kwargs...)
 end
+
+Base.read(path::LocatedPath) = open(read, path)
+Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
+
+# As in Base, a path that leads nowhere is not anything, where its `stat` is an error
+function trystat(statfn::F, path::LocatedPath) where {F}
+    try
+        statfn(path)
+    catch err
+        err isa SystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
+        nothing
+    end
+end
+
+for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
+    @eval Base.$f(path::LocatedPath) = (st = trystat(stat, path); !isnothing(st) && $f(st))
+end
+
+for f in (:filemode, :filesize, :mtime, :ctime, :uperm, :gperm, :operm, :issetuid, :issetgid, :issticky)
+    @eval Base.$f(path::LocatedPath) = $f(stat(path))
+end
+
+# Writing
 
 for f in (:mkdir, :touch, :rm)
     @eval Base.$f(path::LocatedPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
 end
 
+Base.rename(src::LocatedPath, dst::LocatedPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
+Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
+
+# Links
+
+Base.lstat(path::LocatedPath) = lstat(base(path), path.path)
+Base.islink(path::LocatedPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
 Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
-Base.rename(src::LocatedPath, dst::LocatedPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
-
-Base.read(path::LocatedPath) = open(read, path)
-Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
-Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)

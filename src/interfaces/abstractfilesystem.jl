@@ -33,61 +33,83 @@ the filesystem `F`.
 
 ## AbstractFilesystem Interface
 
-A filesystem implements two families of methods, and everything else is derived
-from them.
-
-The first acts on a `base` and a pure `path` beneath it, where `base` is either
+The interface has four layers, of which only the first is required. Each is
+implemented for a `base` and a pure `path` beneath it, where `base` is either
 the filesystem itself (resolving `path` as the filesystem would, from its root)
-or a handle to a directory within it (resolving the relative `path` from there):
+or a handle to a directory within it (resolving the relative `path` from there).
+A [`FilePath`](@ref) (a filesystem and a path) and a [`RelativePath`](@ref) (a
+handle and a path) gain every operation from these, each with a single call.
+
+An operation that a filesystem does not implement throws a `SystemError`:
+`EROFS` if the filesystem [`isreadonly`](@ref), and `EOPNOTSUPP` otherwise.
+
+### Reading
 
 ```julia
 handle(base, path; read, write) :: AbstractFileHandle
 stat(base, path)                :: StatStruct
-lstat(base, path)               :: StatStruct # of a symbolic link, not its target
-open(base, path; lock, read, write, create, truncate, append) :: IO
+open(base, path; lock, read)    :: IO
 children(base, path)            :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
 ```
 
-The second acts on a handle itself:
+along with the operations on a handle itself:
 
 ```julia
-stat(::AbstractFileHandle)     :: StatStruct
-open(::AbstractFileHandle; lock, read, write, truncate, append) :: IO
-children(::AbstractFileHandle) :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
-isopen(::AbstractFileHandle)   :: Bool
-close(::AbstractFileHandle)
+filesystem(::AbstractFileHandle) :: AbstractFilesystem
+stat(::AbstractFileHandle)       :: StatStruct
+open(::AbstractFileHandle; lock) :: IO
+children(::AbstractFileHandle)   :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
 ```
 
-From these, a [`FilePath`](@ref) (a filesystem and a path) and a
-[`RelativePath`](@ref) (a handle and a path) gain `handle`, `stat`, `lstat`,
-`open`, `children`, `read` and `write`, each calling the first family once
-without resolving an intermediate handle. A handle gains `read`, and the
-predicates and accessors that are derived from `stat`:
+A handle is whatever authoritative reference the filesystem has to a resource:
+a descriptor, an object ID, a key. `handle` may verify that the resource exists,
+or leave that to be found at first use. Where a handle holds something to
+release, it also implements `isopen` and `close`.
+
+From these come `read`, and for a handle the predicates and accessors that are
+derived from `stat`:
 
 ```julia
-ispath, isdir, isfile, islink, isfifo, issocket, ischardev, isblockdev,
+ispath, isdir, isfile, isfifo, issocket, ischardev, isblockdev,
 filemode, filesize, mtime, ctime, uperm, gperm, operm,
 issetuid, issetgid, issticky
 ```
 
-### Writeable filesystem
-
-A filesystem that can be modified additionally implements, on a `base` and a
-`path`:
+### Creating
 
 ```julia
+open(base, path; write, create, truncate) :: IO
 mkdir(base, path; mode)
-touch(base, path)
 rm(base, path; recursive)
+```
+
+From these comes `write`. This is as much as many stores allow: files written
+and removed whole.
+
+### Modifying
+
+```julia
+open(base, path; write, append) :: IO # within an existing file
 rename(base, path, tobase, topath)
+touch(base, path)
+```
+
+### Links
+
+```julia
+lstat(base, path) :: StatStruct # of a symbolic link, not its target
 symlink(target, base, path)
 hardlink(base, path, tobase, topath)
 ```
 
-A [`FilePath`](@ref) and a [`RelativePath`](@ref) gain the corresponding methods
-from these. Those a filesystem does not implement throw a `SystemError`:
-`EROFS` for `mkdir`, `touch`, `rm` and `rename`, and `EOPNOTSUPP` for `symlink` and
-`hardlink`.
+From these comes `islink`. Without them, `lstat` is `stat`.
+
+### Variation between filesystems
+
+Code written against this interface should not assume more than it promises.
+Directories may be implicit, existing only as the prefix of what they contain:
+`mkdir` may then do nothing, and an empty directory may not be representable.
+`children` may be unsupported. `rename` is atomic where it is implemented at all.
 """
 abstract type AbstractFileHandle{F<:AbstractFilesystem, H} <: AbstractHandle{H} end
 
@@ -115,28 +137,50 @@ for f in (:ispath,
     @eval (Base.$f)(path::AbstractFileHandle)  = ($f)(stat(path))
 end
 
-# Generic fallbacks
+const FilesystemBase = Union{AbstractFilesystem, AbstractFileHandle}
 
-Base.lstat(h::AbstractFileHandle) = stat(h)
-Base.islink(h::AbstractFileHandle) = islink(lstat(h))
+"""
+    filesystem(x::Union{AbstractFilesystem, Path}) -> AbstractFilesystem
+
+The filesystem that `x` is, or lies within.
+"""
+filesystem(fs::AbstractFilesystem) = fs
+
+"""
+    isreadonly(fs::AbstractFilesystem) -> Bool
+
+Whether `fs` refuses every modification, as opposed to merely not supporting
+some. Defaults to `false`.
+"""
+Base.isreadonly(::AbstractFilesystem) = false
+
+unsupported(operation::String, base::FilesystemBase, path) =
+    throw(SystemError(operation, if isreadonly(filesystem(base)) Libc.EROFS else Libc.EOPNOTSUPP end, string(path)))
+
+# Reading
+
+Base.isopen(::AbstractFileHandle) = true
+Base.close(::AbstractFileHandle) = nothing
 
 Base.read(hdl::AbstractFileHandle) = open(read, hdl)
 Base.read(hdl::AbstractFileHandle, ::Type{T}) where {T} = open(io -> read(io, T), hdl)
 
-# Mutation defaults
-
-const FilesystemBase = Union{AbstractFilesystem, AbstractFileHandle}
+# Creating and modifying
 
 for f in (:mkdir, :touch, :rm)
-    @eval Base.$f(::FilesystemBase, path::AbstractPath; kwargs...) = throw(SystemError($(string(f)), Libc.EROFS, string(path)))
+    @eval Base.$f(base::FilesystemBase, path::AbstractPath; kwargs...) = unsupported($(string(f)), base, path)
 end
 
-Base.rename(::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) =
-    throw(SystemError("rename", Libc.EROFS, string(path)))
-Base.symlink(::AbstractString, ::FilesystemBase, path::AbstractPath) =
-    throw(SystemError("symlink", Libc.EOPNOTSUPP, string(path)))
-Base.hardlink(::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) =
-    throw(SystemError("hardlink", Libc.EOPNOTSUPP, string(path)))
+Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("rename", base, path)
+
+# Links
+
+Base.lstat(base::FilesystemBase, path::AbstractPath) = stat(base, path)
+Base.lstat(hdl::AbstractFileHandle) = stat(hdl)
+Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
+
+Base.symlink(::AbstractString, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
+Base.hardlink(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", base, path)
 
 """
     children(path::Path) -> Union{Nothing, iterator of Path}

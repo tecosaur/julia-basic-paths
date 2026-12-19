@@ -227,7 +227,6 @@ end
 
 Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); statnode(hdl.fs, hdl.node, "<MemoryFileHandle>"))
 Base.stat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path), String(path))
-Base.lstat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path, false), String(path))
 Base.stat(entry::MemoryDirEntry) = statnode(filesystem(entry), resolve(filesystem(entry), entry.node), "<MemoryDirEntry>")
 Base.lstat(entry::MemoryDirEntry) = statnode(filesystem(entry), entry.node, "<MemoryDirEntry>")
 Base.islink(entry::MemoryDirEntry) = islink(lstat(entry))
@@ -302,23 +301,6 @@ function Base.mkdir(base::MemoryBase, path::PosixPath; mode::Integer = 0o775)
     nothing
 end
 
-function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
-    fs, start = origin(base, path)
-    @lock fs.lock fs.symlinks[newnode!(fs, start, path, S_IFLNK | 0o777)] = PosixPath(target)
-    nothing
-end
-
-function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
-    (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
-    fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))
-    @lock fs.lock begin
-        node = existing(lookup(fs, start, path))
-        haskey(fs.files, node) || throw(SystemError("hardlink", Libc.EPERM))
-        fs.files[newnode!(fs, tostart, topath, fs.modes[node])] = fs.files[node]
-    end
-    nothing
-end
-
 function Base.touch(base::MemoryBase, path::PosixPath)
     fs, start = origin(base, path)
     @lock fs.lock begin
@@ -374,6 +356,27 @@ function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topa
         push!(fs.dirs[todir], node)
         fs.names[node], fs.parents[node] = toname, todir
         fs.ctimes[node] = fs.mtimes[todir] = time()
+    end
+    nothing
+end
+
+# Links
+
+Base.lstat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path, false), String(path))
+
+function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
+    fs, start = origin(base, path)
+    @lock fs.lock fs.symlinks[newnode!(fs, start, path, S_IFLNK | 0o777)] = PosixPath(target)
+    nothing
+end
+
+function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
+    (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
+    fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))
+    @lock fs.lock begin
+        node = existing(lookup(fs, start, path))
+        haskey(fs.files, node) || throw(SystemError("hardlink", Libc.EPERM))
+        fs.files[newnode!(fs, tostart, topath, fs.modes[node])] = fs.files[node]
     end
     nothing
 end

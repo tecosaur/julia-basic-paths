@@ -159,7 +159,6 @@ function statat(dirfd::RawFD, name, flags::Integer, desc::String)
 end
 
 Base.stat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, 0, String(path))
-Base.lstat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
 Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
 
@@ -387,6 +386,10 @@ end
 
 Base.rename(base::LocalBase, path::PureLocalFilepath, tobase::LocalBase, topath::PureLocalFilepath) =
     checked("rename", path, @ccall renameat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8})::Cint)
+
+# Links
+
+Base.lstat(base::LocalBase, path::PureLocalFilepath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
 Base.symlink(target::AbstractString, base::LocalBase, path::PureLocalFilepath) =
     checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
