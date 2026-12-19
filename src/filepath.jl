@@ -112,6 +112,7 @@ Base.write(path::LocatedPath, data) = open(io -> write(io, data), path; write = 
 
 Base.lstat(path::LocatedPath) = lstat(base(path), path.path)
 Base.islink(path::LocatedPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
+Base.readlink(path::LocatedPath) = readlink(base(path), path.path)
 Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
 
@@ -150,7 +151,7 @@ for f in (:children, :(Base.stat), :(Base.lstat), :(Base.open))
     @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
 end
 
-for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
+for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
           :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
 end

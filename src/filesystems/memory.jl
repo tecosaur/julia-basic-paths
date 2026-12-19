@@ -429,6 +429,11 @@ function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
     nothing
 end
 
+function Base.readlink(base::MemoryBase, path::PosixPath)
+    fs, node = first(origin(base, path)), locate(base, path, false)
+    @lock fs.lock String(get(() -> throw(SystemError("readlink", Libc.EINVAL)), fs.symlinks, node))
+end
+
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
     (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
     fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))

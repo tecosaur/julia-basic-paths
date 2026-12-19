@@ -573,6 +573,7 @@ end
     @test errno(() -> Base.rename(Paths.RelativePath(src, P("a.jl")), p"$root/b.jl")) == Libc.EOPNOTSUPP
     @test errno(() -> hardlink(p"$root/readme.md", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
     @test errno(() -> symlink("a.jl", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
+    @test errno(() -> readlink(p"$root/readme.md")) == errno(() -> readlink(src, P("a.jl"))) == Libc.EOPNOTSUPP
 end
 
 @testset "predicates on paths" begin
@@ -618,6 +619,9 @@ end
         @test read(at("d", "f.txt"), String) == "one"
         symlink("f.txt", beneath("link"))
         @test islink(lstat(at("d", "link"))) && read(at("d", "link"), String) == "one"
+        @test readlink(at("d", "link")) == readlink(beneath("link")) == "f.txt"
+        @test errno(() -> readlink(at("d", "f.txt"))) == Libc.EINVAL
+        @test errno(() -> readlink(at("missing"))) == Libc.ENOENT
         hardlink(at("d", "f.txt"), beneath("hard"))
         @test stat(at("d", "hard")).inode == stat(at("d", "f.txt")).inode
         @test stat(at("d", "hard")).nlink == 2

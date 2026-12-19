@@ -394,6 +394,16 @@ Base.lstat(base::LocalBase, path::PlatformPath) = statat(dirfd(base), path, AT_S
 Base.symlink(target::AbstractString, base::LocalBase, path::PlatformPath) =
     checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
+function Base.readlink(base::LocalBase, path::PlatformPath)
+    dir, target = dirfd(base), Vector{UInt8}(undef, 256)
+    while true
+        n = @ccall readlinkat(dir::RawFD, path::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
+        n < 0 && failed("readlink", path)
+        n < length(target) && return String(resize!(target, n))
+        resize!(target, 2 * length(target)) # possibly truncated
+    end
+end
+
 Base.hardlink(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
     checked("hardlink", path, @ccall linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 

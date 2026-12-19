@@ -103,6 +103,7 @@ touch(base, path)
 ```julia
 lstat(base, path) :: StatStruct # of a symbolic link, not its target
 symlink(target, base, path)
+readlink(base, path) :: String
 hardlink(base, path, tobase, topath)
 ```
 
@@ -184,6 +185,7 @@ Base.lstat(hdl::AbstractFileHandle) = stat(hdl)
 Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
 
 Base.symlink(::AbstractString, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
+Base.readlink(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
 Base.hardlink(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", base, path)
 
 """
