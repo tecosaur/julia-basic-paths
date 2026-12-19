@@ -796,6 +796,52 @@ end
     @test read(p"$mem/readme.md", String) == "hello"
 end
 
+@testset "a read-only layer" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    function exercise(source)
+        write(p"$source/f.txt", "one"); mkdir(p"$source/d"); write(p"$source/d/deep.txt", "x"); symlink("f.txt", p"$source/link")
+        fs = Paths.ReadOnlyFilesystem(Paths.filesystem(source))
+        root = Paths.FilePath(fs, convert(P, source))
+        @test isreadonly(fs) && root isa Path && Paths.filesystem(root) === fs
+        @test read(p"$root/f.txt", String) == read(p"$root/link", String) == "one"
+        @test isdir(p"$root/d") && islink(p"$root/link") && readlink(p"$root/link") == "f.txt" && filesize(p"$root/f.txt") == 3
+        @test sort(map(e -> String(basename(e)), Paths.children(root))) == ["d", "f.txt", "link"]
+        @test mapreducepath(_ -> 1, +, root) == 5
+        dir = handle(p"$root/d")
+        @test dir isa Paths.LayerHandle && Paths.filesystem(dir) === fs && isdir(dir)
+        @test read(Paths.RelativePath(dir, P("deep.txt")), String) == read(handle(dir, P("deep.txt")), String) == "x"
+        for entry in Paths.children(dir) # a local entry is only valid while its directory is being read
+            @test entry isa Paths.LayerEntry && handle(entry) isa Paths.LayerHandle && read(handle(entry), String) == "x"
+            @test Paths.filesystem(entry) === fs && isfile(entry) && open(io -> read(io, String), entry) == "x"
+            @test errno(() -> open(entry; write = true)) == errno(() -> handle(entry; write = true)) == Libc.EROFS
+        end
+        @test errno(() -> mkdir(p"$root/new")) == errno(() -> mkdir(dir, P("new"))) == Libc.EROFS
+        @test errno(() -> touch(p"$root/f.txt")) == errno(() -> rm(p"$root/f.txt")) == Libc.EROFS
+        @test errno(() -> Base.rename(p"$root/f.txt", p"$root/g.txt")) == errno(() -> hardlink(p"$root/f.txt", p"$root/g.txt")) == Libc.EROFS
+        @test errno(() -> symlink("f.txt", p"$root/l2")) == errno(() -> write(p"$root/f.txt", "two")) == Libc.EROFS
+        @test errno(() -> open(p"$root/f.txt"; append = true)) == Libc.EROFS
+        @test errno(() -> open(handle(p"$root/f.txt"); write = true)) == errno(() -> handle(p"$root/f.txt"; write = true)) == Libc.EROFS
+        @test errno(() -> cp(p"$source/f.txt", p"$root/copy")) == Libc.EROFS
+        @test errno(() -> mv(p"$root/f.txt", p"$source/moved")) == Libc.EROFS
+        close(dir)
+        @test !isopen(dir) && read(p"$source/f.txt", String) == "one" && !ispath(p"$source/new")
+        mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+        cp(p"$root/d", p"$mem/d"); cp(root, p"$mem/all")
+        @test read(p"$mem/d/deep.txt", String) == "x" && readlink(p"$mem/all/link") == "f.txt"
+    end
+    exercise(Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/"))
+    POSIX && mktempdir() do d
+        exercise(parse(Paths.LocalFilepath, d))
+    end
+end
+
+struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.LayerFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
+    fs::F
+    PlainRemovals(fs::F) where {H <: Paths.AbstractFileHandle, F <: Paths.AbstractFilesystem{H}} = new{F, H}(fs)
+end
+
+Base.rm(base::Paths.LayerBase{<:PlainRemovals}, path::Paths.AbstractPath) = rm(Paths.inner(base), path)
+
 if Sys.iswindows()
 
 @testset "Paths.jl windows filesystem backend" begin
