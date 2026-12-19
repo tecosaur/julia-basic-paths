@@ -835,6 +835,73 @@ end
     end
 end
 
+@testset "a jail" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    function exercise(outside)
+        mkdir(p"$outside/jail"); write(p"$outside/secret.txt", "secret")
+        mkdir(p"$outside/jail/sub"); write(p"$outside/jail/file.txt", "inside"); write(p"$outside/jail/sub/inner.txt", "inner")
+        mkdir(p"$outside/jail/etc"); write(p"$outside/jail/etc/passwd", "jailed")
+        symlink("../..", p"$outside/jail/sub/up"); symlink("/etc", p"$outside/jail/abs"); symlink("../secret.txt", p"$outside/jail/escape")
+        symlink("escape", p"$outside/jail/chain"); symlink("sub/inner.txt", p"$outside/jail/fine"); symlink("loop", p"$outside/jail/loop")
+        symlink("/sub/new.txt", p"$outside/jail/tonew")
+        fs = Paths.JailedFilesystem(p"$outside/jail")
+        J(s) = Paths.FilePath(fs, P(s))
+        @test J("/") isa Path && isdir(J("/")) && isdir(handle(J("/")))
+        @test read(J("/file.txt"), String) == read(J("/sub/../file.txt"), String) == "inside"
+        @test read(J("/fine"), String) == "inner" && islink(J("/fine")) && readlink(J("/fine")) == "sub/inner.txt"
+        @test read(J("/abs/passwd"), String) == "jailed" && isdir(J("/abs"))
+        @test errno(() -> read(J("/escape"))) == errno(() -> read(J("/chain"))) == Libc.ENOENT
+        @test islink(J("/escape")) && !ispath(J("/escape")) && !isfile(J("/secret.txt"))
+        @test errno(() -> stat(J("/loop"))) == Libc.ELOOP
+        @test isdir(J("/sub/up")) && read(J("/sub/up/file.txt"), String) == "inside"
+        @test !ispath(stat(J("/sub/up/secret.txt")))
+        names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
+        @test names(J("/")) == names(J("/sub/up")) == ["abs", "chain", "escape", "etc", "file.txt", "fine", "loop", "sub", "tonew"]
+        sub = handle(J("/sub"))
+        beneath(s) = Paths.RelativePath(sub, P(s))
+        @test read(beneath("inner.txt"), String) == "inner" && read(beneath("../file.txt"), String) == "inside"
+        @test read(beneath("../../../../file.txt"), String) == "inside"
+        @test errno(() -> read(beneath("../../secret.txt"))) == errno(() -> read(beneath("up/secret.txt"))) == Libc.ENOENT
+        @test names(sub) == names(beneath("../sub")) == ["inner.txt", "up"]
+        kinds = Dict(String(basename(entry)) => (islink(entry), isdir(entry), isfile(entry)) for entry in Paths.children(J("/")) if basename(entry) != "loop")
+        @test kinds["abs"] == (true, true, false) && kinds["escape"] == (true, false, false) && kinds["file.txt"] == (false, false, true)
+        @test only(read(entry, String) for entry in Paths.children(J("/")) if basename(entry) == "fine") == "inner"
+        @test only(names(entry) for entry in Paths.children(J("/")) if basename(entry) == "abs") == ["passwd"]
+        @test errno(() -> only(read(entry) for entry in Paths.children(J("/")) if basename(entry) == "escape")) == Libc.ENOENT
+        @test mapreducepath(_ -> 1, +, J("/")) == 13
+        write(J("/sub/up/written.txt"), "w"); mkdir(J("/sub/up/made")); touch(J("/abs/touched")); write(J("/tonew"), "via link")
+        @test read(p"$outside/jail/written.txt", String) == "w" && isdir(p"$outside/jail/made") && isfile(p"$outside/jail/etc/touched")
+        @test read(p"$outside/jail/sub/new.txt", String) == "via link" && islink(J("/tonew"))
+        write(J("/escape"), "not the secret")
+        @test read(p"$outside/jail/secret.txt", String) == "not the secret" && read(p"$outside/secret.txt", String) == "secret"
+        symlink("../file.txt", J("/made/link")); hardlink(J("/file.txt"), J("/made/hard")); Base.rename(J("/written.txt"), J("/made/moved.txt"))
+        @test read(J("/made/link"), String) == read(J("/made/hard"), String) == "inside" && read(J("/made/moved.txt"), String) == "w"
+        rm(J("/escape")); rm(J("/made"); recursive = true)
+        @test !islink(J("/escape")) && !ispath(J("/made")) && read(p"$outside/secret.txt", String) == "secret"
+        @test errno(() -> rm(J("/"))) == Libc.EBUSY && errno(() -> mkdir(J("/sub/up"))) == Libc.EEXIST
+        mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+        cp(J("/sub"), p"$mem/sub"); cp(p"$mem/sub", J("/copied"))
+        @test read(p"$outside/jail/copied/inner.txt", String) == "inner" && readlink(J("/copied/up")) == "../.."
+        @test sort(map(e -> String(basename(e)), Paths.children(outside))) == ["jail", "secret.txt"]
+        close(sub)
+    end
+    exercise(Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/"))
+    # With the kernel resolving within the root where it can, and then without
+    switch = if Sys.islinux() Paths.OPENAT2_AVAILABLE else Ref(false) end
+    POSIX && for kernel in (true, false)
+        mktempdir() do d
+            available = switch[]
+            switch[] = kernel && available
+            try
+                exercise(parse(Paths.LocalFilepath, d))
+                kernel && @test switch[] == available
+            finally
+                switch[] = available
+            end
+        end
+    end
+end
+
 struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.LayerFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
     fs::F
     PlainRemovals(fs::F) where {H <: Paths.AbstractFileHandle, F <: Paths.AbstractFilesystem{H}} = new{F, H}(fs)
