@@ -345,6 +345,39 @@ function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
     nothing
 end
 
+function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
+    (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
+    fs === tofs || throw(SystemError("rename", Libc.EXDEV))
+    @lock fs.lock begin
+        node = existing(lookup(fs, start, path))
+        node == ROOT_NODE && throw(SystemError("rename", Libc.EBUSY))
+        todir, toname = slot(fs, tostart, topath)
+        ancestor = todir
+        while ancestor != node && ancestor != ROOT_NODE
+            ancestor = fs.parents[ancestor]
+        end
+        ancestor == node && throw(SystemError("rename", Libc.EINVAL)) # a directory cannot move beneath itself
+        index = findfirst(child -> fs.names[child] == toname, fs.dirs[todir])
+        if !isnothing(index)
+            replaced = fs.dirs[todir][index]
+            replaced == node && return
+            if haskey(fs.dirs, replaced)
+                haskey(fs.dirs, node) || throw(SystemError("rename", Libc.EISDIR))
+                isempty(fs.dirs[replaced]) || throw(SystemError("rename", Libc.ENOTEMPTY))
+            elseif haskey(fs.dirs, node)
+                throw(SystemError("rename", Libc.ENOTDIR))
+            end
+            deleteat!(fs.dirs[todir], index)
+            unlink!(fs, replaced)
+        end
+        filter!(!=(node), fs.dirs[fs.parents[node]])
+        push!(fs.dirs[todir], node)
+        fs.names[node], fs.parents[node] = toname, todir
+        fs.ctimes[node] = fs.mtimes[todir] = time()
+    end
+    nothing
+end
+
 # The directory node and the name within it that `path` denotes from `start`, holding `fs.lock`.
 function slot(fs::MemoryFilesystem, start::UInt, path::PosixPath)
     dirpath, name = parent(path), basename(path)

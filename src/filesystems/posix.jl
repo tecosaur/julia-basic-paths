@@ -289,8 +289,10 @@ const DENT_NAME_OFFSET = DENT_TYPE_OFFSET + sizeof(UInt8)
 
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
-    @ccall(lseek(reader.fd::RawFD, 0::Int64, 0::Cint)::Int64) < 0 && throw(SystemError("lseek"))
-    reader.pos, reader.len = 0, 0
+    if !iszero(reader.len) # until it is first filled, a reader is still at the start
+        @ccall(lseek(reader.fd::RawFD, 0::Int64, 0::Cint)::Int64) < 0 && throw(SystemError("lseek"))
+        reader.pos, reader.len = 0, 0
+    end
     iterate(reader, nothing)
 end
 
@@ -350,6 +352,47 @@ end
 
 Base.stat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), 0, "<DirEntry>")
 Base.lstat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), AT_SYMLINK_NOFOLLOW, "<DirEntry>")
+
+# Mutation
+
+const AT_REMOVEDIR = 0x200
+
+failed(operation::String, name) = throw(SystemError(operation, Libc.errno(), String(name)))
+checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
+
+Base.mkdir(base::LocalBase, path::PureLocalFilepath; mode::Integer = 0o777) =
+    checked("mkdir", path, @ccall mkdirat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)
+
+function Base.touch(base::LocalBase, path::PureLocalFilepath)
+    dir = dirfd(base)
+    iszero(@ccall utimensat(dir::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
+    Libc.errno() == Libc.ENOENT || failed("touch", path)
+    close(openio(dir, path; write = true, create = true, truncate = false))
+end
+
+Base.rm(base::LocalBase, path::PureLocalFilepath; recursive::Bool = false) = removeat(dirfd(base), path, recursive)
+
+function removeat(dirfd::RawFD, name, recursive::Bool)
+    iszero(@ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
+    Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
+    if recursive
+        reader = opendir(dirfd, name, LocalFilepath("."))
+        isnothing(reader) && failed("rm", name)
+        for entry in reader
+            removeat(reader.fd, entryname(entry), true)
+        end
+    end
+    checked("rm", name, @ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
+end
+
+Base.rename(base::LocalBase, path::PureLocalFilepath, tobase::LocalBase, topath::PureLocalFilepath) =
+    checked("rename", path, @ccall renameat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8})::Cint)
+
+Base.symlink(target::AbstractString, base::LocalBase, path::PureLocalFilepath) =
+    checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
+
+Base.hardlink(base::LocalBase, path::PureLocalFilepath, tobase::LocalBase, topath::PureLocalFilepath) =
+    checked("hardlink", path, @ccall linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 
 # Extra methods: filesystem details
 

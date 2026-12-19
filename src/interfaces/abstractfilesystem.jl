@@ -79,12 +79,15 @@ A filesystem that can be modified additionally implements, on a `base` and a
 mkdir(base, path; mode)
 touch(base, path)
 rm(base, path; recursive)
+rename(base, path, tobase, topath)
 symlink(target, base, path)
 hardlink(base, path, tobase, topath)
 ```
 
 A [`FilePath`](@ref) and a [`RelativePath`](@ref) gain the corresponding methods
-from these.
+from these. Those a filesystem does not implement throw a `SystemError`:
+`EROFS` for `mkdir`, `touch`, `rm` and `rename`, and `EOPNOTSUPP` for `symlink` and
+`hardlink`.
 """
 abstract type AbstractFileHandle{F<:AbstractFilesystem, H} <: AbstractHandle{H} end
 
@@ -119,6 +122,21 @@ Base.islink(h::AbstractFileHandle) = islink(lstat(h))
 
 Base.read(hdl::AbstractFileHandle) = open(read, hdl)
 Base.read(hdl::AbstractFileHandle, ::Type{T}) where {T} = open(io -> read(io, T), hdl)
+
+# Mutation defaults
+
+const FilesystemBase = Union{AbstractFilesystem, AbstractFileHandle}
+
+for f in (:mkdir, :touch, :rm)
+    @eval Base.$f(::FilesystemBase, path::AbstractPath; kwargs...) = throw(SystemError($(string(f)), Libc.EROFS, string(path)))
+end
+
+Base.rename(::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) =
+    throw(SystemError("rename", Libc.EROFS, string(path)))
+Base.symlink(::AbstractString, ::FilesystemBase, path::AbstractPath) =
+    throw(SystemError("symlink", Libc.EOPNOTSUPP, string(path)))
+Base.hardlink(::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) =
+    throw(SystemError("hardlink", Libc.EOPNOTSUPP, string(path)))
 
 """
     children(path::Path) -> Union{Nothing, iterator of Path}

@@ -266,6 +266,7 @@ if Sys.islinux()
             reader = Paths.children(h)
             @test first(reader) isa Paths.DirEntry
             @test isopen(reader)
+            @test first(reader) isa Paths.DirEntry
             @test length(collect(reader)) == 5
             @test openfds() == fds + 1
             @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
@@ -435,6 +436,83 @@ end
     @test errno(() -> handle(M("/linkdir"))) == Libc.ENOENT
     @test sort(map(bname, Paths.children(h))) == ["a2.txt", "empty", "linkdir", "linkfile", "loop1", "loop2", "new.txt", "touched"]
     @test sprint(show, fs) == "MemoryFilesystem(2 dirs, 3 files, 4 symlinks)"
+end
+
+typegroup
+    struct FrozenFilesystem <: Paths.AbstractFilesystem{FrozenHandle} end
+    struct FrozenHandle <: Paths.AbstractFileHandle{FrozenFilesystem, FrozenHandle} end
+end
+
+@testset "a filesystem without mutation methods" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    path, other = Paths.FilePath(FrozenFilesystem(), P("/a")), Paths.FilePath(FrozenFilesystem(), P("/b"))
+    @test errno(() -> mkdir(path)) == errno(() -> touch(path)) == errno(() -> rm(path)) == Libc.EROFS
+    @test errno(() -> Base.rename(path, other)) == Libc.EROFS
+    @test errno(() -> symlink("a", other)) == errno(() -> hardlink(path, other)) == Libc.EOPNOTSUPP
+    @test errno(() -> mkdir(Paths.RelativePath(FrozenHandle(), P("a")))) == Libc.EROFS
+    @test_throws MethodError stat(path)
+end
+
+@testset "mutation" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    function exercise(root, handleof_root)
+        at(parts...) = joinpath(root, P(joinpath(parts...)))
+        @test mkdir(at("d")) == at("d")
+        @test isdir(stat(at("d")))
+        @test errno(() -> mkdir(at("d"))) == Libc.EEXIST
+        @test errno(() -> mkdir(at("missing", "d"))) == Libc.ENOENT
+        dir = handle(at("d"))
+        beneath(name) = Paths.RelativePath(dir, P(name))
+        write(beneath("f.txt"), "one")
+        @test read(at("d", "f.txt"), String) == "one"
+        @test touch(beneath("t")) == beneath("t")
+        @test isfile(stat(at("d", "t"))) && iszero(stat(at("d", "t")).size)
+        touch(at("d", "f.txt"))
+        @test read(at("d", "f.txt"), String) == "one"
+        symlink("f.txt", beneath("link"))
+        @test islink(lstat(at("d", "link"))) && read(at("d", "link"), String) == "one"
+        hardlink(at("d", "f.txt"), beneath("hard"))
+        @test stat(at("d", "hard")).inode == stat(at("d", "f.txt")).inode
+        @test stat(at("d", "hard")).nlink == 2
+        @test Base.rename(beneath("t"), at("moved")) == at("moved")
+        @test errno(() -> stat(at("d", "t"))) == Libc.ENOENT
+        @test isfile(stat(at("moved")))
+        write(at("moved"), "two")
+        Base.rename(at("moved"), at("d", "f.txt"))
+        @test read(at("d", "f.txt"), String) == "two" && read(at("d", "hard"), String) == "one"
+        mkdir(at("d", "inner")); write(at("d", "inner", "deep.txt"), "x")
+        @test errno(() -> Base.rename(at("d"), at("d", "inner", "d"))) == Libc.EINVAL
+        @test errno(() -> Base.rename(at("d", "f.txt"), at("d", "inner"))) == Libc.EISDIR
+        @test errno(() -> Base.rename(at("missing"), at("x"))) == Libc.ENOENT
+        @test errno(() -> rm(at("d"))) == Libc.ENOTEMPTY
+        @test errno(() -> rm(at("missing"))) == Libc.ENOENT
+        rm(beneath("link"))
+        @test errno(() -> lstat(at("d", "link"))) == Libc.ENOENT && read(at("d", "f.txt"), String) == "two"
+        @test sort(map(e -> String(basename(e)), Paths.children(at("d")))) == ["f.txt", "hard", "inner"]
+        mkdir(dir, P("empty"))
+        rm(dir, P("empty"))
+        @test errno(() -> stat(dir, P("empty"))) == Libc.ENOENT
+        close(dir)
+        @test_throws ArgumentError mkdir(beneath("closed"))
+        symlink("d", at("dlink"))
+        rm(at("dlink"))
+        @test isdir(stat(at("d")))
+        @test rm(at("d"); recursive = true) == at("d")
+        @test errno(() -> stat(at("d"))) == Libc.ENOENT
+        @test isempty(collect(Paths.children(handleof_root)))
+    end
+    memroot = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+    exercise(memroot, handle(memroot))
+    Sys.islinux() && mktempdir() do d
+        root = parse(Paths.LocalFilepath, d)
+        openfds() = length(readdir("/proc/self/fd"))
+        before = openfds()
+        hdl = handle(root)
+        exercise(root, hdl)
+        close(hdl)
+        GC.gc()
+        @test openfds() == before
+    end
 end
 
 if Sys.iswindows()

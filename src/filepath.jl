@@ -92,6 +92,7 @@ end
 
 Base.symlink(target::AbstractString, link::LocatedPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::LocatedPath, dst::LocatedPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
+Base.rename(src::LocatedPath, dst::LocatedPath) = (Base.rename(base(src), src.path, base(dst), dst.path); dst)
 
 Base.read(path::LocatedPath) = open(read, path)
 Base.read(path::LocatedPath, ::Type{T}) where {T} = open(io -> read(io, T), path)
