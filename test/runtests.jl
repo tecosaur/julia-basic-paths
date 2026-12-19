@@ -129,6 +129,38 @@ end
     @test_throws ArgumentError p"$win/y"
 end
 
+@testset "one path type for every filesystem" begin
+    handleof(::Paths.AbstractResolvable{H}) where {H} = H
+    fs, other = Paths.MemoryFilesystem(), Paths.MemoryFilesystem()
+    M(s) = Paths.MemoryFilepath(fs, s)
+    @test supertype(Paths.LocalFilesystem) == Paths.AbstractFilesystem{Paths.LocalFileHandle}
+    @test supertype(Paths.MemoryFilesystem) == Paths.AbstractFilesystem{Paths.MemoryFileHandle}
+    @test Paths.LocalFilepath <: Paths.FilePath{Paths.LocalFilesystem}
+    @test isconcretetype(Paths.LocalFilepath)
+    @test p"/a" isa Paths.LocalFilepath
+    @test M("/a") isa Paths.FilePath{Paths.MemoryFilesystem, PosixPath}
+    @test typeof(M("/a")) == Paths.FilePath{Paths.MemoryFilesystem, PosixPath, Paths.MemoryFileHandle} == Paths.MemoryFilepath
+    @test (@inferred Paths.FilePath(fs, P("/a"))) isa Paths.MemoryFilepath
+    @test handleof(p"/a") == Paths.LocalFileHandle
+    @test handleof(M("/a")) == handleof(handle(M("/"))) == Paths.MemoryFileHandle
+    @test handleof(Paths.RelativePath(handle(M("/")), M("a"))) == Paths.MemoryFileHandle
+    @test_throws MethodError Paths.FilePath{Paths.LocalFilesystem, PosixPath, Paths.MemoryFileHandle}(Paths.LocalFilesystem(), P("/a"))
+    @test Paths.filesystem(parent(M("/a/b"))) === Paths.filesystem(root(M("/a/b"))) === fs
+    @test Paths.filesystem(joinpath(M("/a"), P("b"))) === Paths.filesystem(joinpath(M("/a"), M("b"))) === fs
+    @test String(joinpath(M("/a"), P("b/c"))) == "/a/b/c"
+    @test isnothing(parent(M("/")))
+    @test isnothing(root(M("a")))
+    @test M("/a") == M("/a")
+    @test hash(M("/a")) == hash(M("/a"))
+    @test M("/a") != Paths.MemoryFilepath(other, "/a")
+    @test_throws ArgumentError joinpath(M("/a"), Paths.MemoryFilepath(other, "b"))
+    @test_throws ArgumentError joinpath(M("/a"), p"b")
+    @test convert(PosixPath, M("/a/b")) === P("/a/b")
+    @test String(joinpath(M("/a"), convert(PosixPath, Paths.MemoryFilepath(other, "b")))) == "/a/b"
+    @test supertype(PosixPath) == supertype(WindowsPath) == Paths.PlainPath{Paths.Unhandleable}
+    @test_throws Paths.InvalidSegment M("/a\0")
+end
+
 if Sys.islinux()
     @testset "directory traversal" begin
         mktempdir() do d

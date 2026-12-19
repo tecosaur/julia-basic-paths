@@ -1,39 +1,21 @@
 # System path types
 
-"""
-    PlatformPath <: PlainPath
-
-An abstract type representing platform-specific paths, built on top of [`PlainPath`](@ref).
-`PlatformPath` defines the base interface for filesystem paths with operating system–specific
-semantics. Concrete subtypes like [`PosixPath`](@ref) and [`WindowsPath`](@ref) implement
-platform-dependent behavior.
-
-# Interface
-
-Implementations of `PlatformPath` should provide:
-
-- `separator(::Type{T}) -> Char`: Returns the path separator for type `T`.
-- `pseudoself(::Type{T}) -> String`: Returns the self-referential pseudosegment for type `T`.
-- `pseudoparent(::Type{T}) -> String`: Returns the parent-referential pseudosegment for type `T`.
-"""
-abstract type PlatformPath{L} <: PlainPath{L} end
-
-pseudoself(::Type{<:PlatformPath}) = "."
-pseudoparent(::Type{<:PlatformPath}) = ".."
-
-struct PosixPath <: PlatformPath{Unhandleable}
+struct PosixPath <: PlainPath{Unhandleable}
     path::GenericPlainPath{PosixPath}
 end
 
 separator(::Type{PosixPath}) = '/'
 genericpath(path::PosixPath) = path.path
 
-struct WindowsPath <: PlatformPath{Unhandleable}
+struct WindowsPath <: PlainPath{Unhandleable}
     path::GenericPlainPath{WindowsPath}
 end
 
 separator(::Type{WindowsPath}) = '\\'
 genericpath(path::WindowsPath) = path.path
+
+pseudoself(::Type{<:Union{PosixPath, WindowsPath}}) = "."
+pseudoparent(::Type{<:Union{PosixPath, WindowsPath}}) = ".."
 
 function Base.splitdrive(path::WindowsPath)
     drive, rest = splitdrive(String(path))
@@ -45,7 +27,7 @@ end
 # Validation
 
 """
-    validate_path(::Type{E<:PlatformPath}, ::Type{P<:PlatformPath}, segment::AbstractString, multipart::Bool = true)
+    validate_path(::Type{InvalidSegment{E<:PlainPath}}, ::Type{P<:PlainPath}, segment::AbstractString, multipart::Bool = true)
 
 Validate a path or path segment (depending on `multipart`) for the system path type `P`.
 
@@ -54,13 +36,13 @@ Returns `nothing` when `segment` is valid, or an `InvalidSegment{E}` describing 
 function validate_path end
 
 """
-    validate_path(::Type{P<:PlatformPath}, segment::AbstractString, multipart::Bool = true)
+    validate_path(::Type{P<:PlainPath}, segment::AbstractString, multipart::Bool = true)
 
 Validate a path or path segment (depending on `multipart`) for the system path type `P`.
 
 Returns `segment` when it is valid, or throws an `InvalidSegment{P}` describing the issue.
 """
-function validate_path(::Type{T}, segment::AbstractString, multipart::Bool = true) where {T <: PlatformPath}
+function validate_path(::Type{T}, segment::AbstractString, multipart::Bool = true) where {T <: PlainPath}
     err = validate_path(InvalidSegment{T}, T, segment, multipart)
     if !isnothing(err)
         throw(err)
@@ -71,7 +53,7 @@ end
 
 # Posix
 
-Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{PosixPath}, segment::AbstractString, multipart::Bool = true) where {T <: PlatformPath}
+Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{PosixPath}, segment::AbstractString, multipart::Bool = true) where {T <: PlainPath}
     if isempty(segment)
         InvalidSegment{T}(segment, :empty)
     elseif !multipart && (segment == "." || segment == "..")
@@ -111,7 +93,7 @@ Base.parse(::Type{PosixPath}, path::AbstractString) = PosixPath(String(path))
 
 # Windows
 
-Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{WindowsPath}, segment::AbstractString, multipart::Bool = false) where {T <: PlatformPath}
+Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{WindowsPath}, segment::AbstractString, multipart::Bool = false) where {T <: PlainPath}
     posix_err = validate_path(InvalidSegment{WindowsPath}, PosixPath, segment, multipart)
     isnothing(posix_err) || throw(posix_err) # Since Windows rules are a superset of Posix rules
     if segment in ("CON", "PRN", "AUX", "NUL",

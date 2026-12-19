@@ -218,8 +218,8 @@ Optional component of the `PlainPath` interface.
 function genericpath end
 
 # Generic implementations
-root(path::PlainPath) = generic_rewrap(root, path)
-Base.parent(path::PlainPath) = generic_rewrap(parent, path)
+root(path::PlainPath) = rewrap(root(genericpath(path)))
+Base.parent(path::PlainPath) = rewrap(parent(genericpath(path)))
 Base.basename(path::PlainPath) = basename(genericpath(path))
 isabsolute(path::PlainPath) = isabsolute(genericpath(path))
 Base.length(path::PlainPath) = length(genericpath(path))
@@ -227,37 +227,8 @@ Base.iterate(path::PlainPath) = iterate(genericpath(path))
 Base.iterate(path::PlainPath, i::Int) = iterate(genericpath(path), i)
 Base.String(path::PlainPath) = String(genericpath(path))
 
-# See the end of `pathbuf.jl` for the implementation of
-# `generic_rewrap` and `joinpath(::PlainPath, ::PlainPath)`.
-
-function generic_rewrap(f::F, path::T) where {F <: Function, T <: PlainPath}
-    gp = genericpath(path)
-    P = if gp isa GenericPlainPath
-        (((::GenericPlainPath{P}) where {P}) -> P)(gp)
-    else
-        throw(ArgumentError("Unsupported path type: $(typeof(path))"))
-    end
-    fp = f(gp)
-    isnothing(fp) && return
-    if fieldtype(T, 1) == P
-        T(P(fp))
-    else
-        P(fp)
-    end
-end
+rewrap(path::GenericPlainPath{P}) where {P} = P(path)
+rewrap(::Nothing) = nothing
 
 Base.joinpath(a::PlainPath, b::PlainPath, rest::PlainPath...) = joinpath(joinpath(a, b), rest...)
-
-function Base.joinpath(a::T, b::PlainPath) where {T <: PlainPath}
-    cgp = joinpath(genericpath(a), genericpath(b))
-    P = if cgp isa GenericPlainPath
-        (((::GenericPlainPath{P}) where {P}) -> P)(cgp)
-    else
-        throw(ArgumentError("Unsupported path type: $(typeof(cgp))"))
-    end
-    if fieldtype(T, 1) == P
-        T(P(cgp))
-    else
-        P(cgp)
-    end
-end
+Base.joinpath(a::PlainPath, b::PlainPath) = rewrap(joinpath(genericpath(a), genericpath(b)))

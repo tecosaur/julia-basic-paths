@@ -3,31 +3,44 @@ using Base.Filesystem: S_IFDIR, S_IFREG, S_IFLNK
 const ROOT_NODE = UInt(1)
 const MAX_SYMLINK_HOPS = 40 # Linux's limit
 
-"""
-    MemoryFilesystem <: AbstractFilesystem
+typegroup
+    """
+        MemoryFilesystem <: AbstractFilesystem{MemoryFileHandle}
 
-An in-memory filesystem with POSIX semantics: directories, regular files
-(which may be hard-linked, sharing an inode) and symbolic links, rooted at `/`.
+    An in-memory filesystem with POSIX semantics: directories, regular files
+    (which may be hard-linked, sharing an inode) and symbolic links, rooted at `/`.
 
-Every node (directory entry) is numbered; a regular file's content is held by
-an inode numbered from the same counter, so the inode of a file is the node
-that first created it. All operations take the filesystem's lock.
+    Every node (directory entry) is numbered; a regular file's content is held by
+    an inode numbered from the same counter, so the inode of a file is the node
+    that first created it. All operations take the filesystem's lock.
 
-Filesystem errors are raised as `SystemError`s carrying the POSIX `errno` the
-operation would produce on a local filesystem.
-"""
-mutable struct MemoryFilesystem <: AbstractFilesystem
-    const dirs::Dict{UInt, Vector{UInt}}
-    const files::Dict{UInt, UInt}
-    const symlinks::Dict{UInt, PosixPath}
-    const inodes::Dict{UInt, Vector{UInt8}}
-    const names::Dict{UInt, String}
-    const parents::Dict{UInt, UInt}
-    const modes::Dict{UInt, UInt16}
-    const mtimes::Dict{UInt, Float64}
-    const ctimes::Dict{UInt, Float64}
-    const lock::ReentrantLock
-    nextid::UInt
+    Filesystem errors are raised as `SystemError`s carrying the POSIX `errno` the
+    operation would produce on a local filesystem.
+    """
+    mutable struct MemoryFilesystem <: AbstractFilesystem{MemoryFileHandle}
+        const dirs::Dict{UInt, Vector{UInt}}
+        const files::Dict{UInt, UInt}
+        const symlinks::Dict{UInt, PosixPath}
+        const inodes::Dict{UInt, Vector{UInt8}}
+        const names::Dict{UInt, String}
+        const parents::Dict{UInt, UInt}
+        const modes::Dict{UInt, UInt16}
+        const mtimes::Dict{UInt, Float64}
+        const ctimes::Dict{UInt, Float64}
+        const lock::ReentrantLock
+        nextid::UInt
+    end
+
+    """
+        MemoryFileHandle <: AbstractFileHandle{MemoryFilesystem}
+
+    Handle to a node of a `MemoryFilesystem`, resolved through any symbolic links.
+    """
+    mutable struct MemoryFileHandle <: AbstractFileHandle{MemoryFilesystem, MemoryFileHandle}
+        const fs::MemoryFilesystem
+        const node::UInt
+        open::Bool
+    end
 end
 
 function MemoryFilesystem()
@@ -41,54 +54,22 @@ end
 Base.show(io::IO, fs::MemoryFilesystem) =
     print(io, "MemoryFilesystem(", length(fs.dirs), " dirs, ", length(fs.files), " files, ", length(fs.symlinks), " symlinks)")
 
-"""
-    MemoryFileHandle <: AbstractFileHandle{MemoryFilesystem}
-
-Handle to a node of a `MemoryFilesystem`, resolved through any symbolic links.
-"""
-mutable struct MemoryFileHandle <: AbstractFileHandle{MemoryFilesystem, MemoryFileHandle}
-    const fs::MemoryFilesystem
-    const node::UInt
-    open::Bool
-end
-
 filesystem(hdl::MemoryFileHandle) = hdl.fs
 Base.isopen(hdl::MemoryFileHandle) = hdl.open
 Base.close(hdl::MemoryFileHandle) = (hdl.open = false; nothing)
 checkopen(hdl::MemoryFileHandle) = isopen(hdl) || throw(ArgumentError("File handle is not open"))
 
 """
-    MemoryFilepath <: PlainPath{MemoryFileHandle}
+    MemoryFilepath (alias for FilePath{MemoryFilesystem, PosixPath, MemoryFileHandle})
+    MemoryFilepath(fs::MemoryFilesystem, path::AbstractString)
 
 A `PosixPath` within a particular `MemoryFilesystem`. Only absolute paths can
 be resolved to a handle directly; relative paths resolve against a handle via
 `RelativePath`.
 """
-struct MemoryFilepath <: PlainPath{MemoryFileHandle}
-    fs::MemoryFilesystem
-    path::PosixPath
-end
+const MemoryFilepath = FilePath{MemoryFilesystem, PosixPath, MemoryFileHandle}
 
-MemoryFilepath(fs::MemoryFilesystem, args...) = MemoryFilepath(fs, PosixPath(args...))
-
-separator(::Type{MemoryFilepath}) = separator(PosixPath)
-genericpath(path::MemoryFilepath) = genericpath(path.path)
-filesystem(path::MemoryFilepath) = path.fs
-
-# The generic rewrapping cannot carry `fs`, so the derived-path methods are forwarded by hand
-function root(path::MemoryFilepath)
-    proot = root(path.path)
-    isnothing(proot) && return
-    MemoryFilepath(path.fs, proot)
-end
-
-function Base.parent(path::MemoryFilepath)
-    pparent = parent(path.path)
-    isnothing(pparent) && return
-    MemoryFilepath(path.fs, pparent)
-end
-
-Base.joinpath(a::MemoryFilepath, b::PlainPath) = MemoryFilepath(a.fs, joinpath(a.path, b))
+MemoryFilepath(fs::MemoryFilesystem, path::AbstractString) = FilePath(fs, PosixPath(path))
 
 const MemoryRelpath = RelativePath{MemoryFileHandle, MemoryFilepath}
 

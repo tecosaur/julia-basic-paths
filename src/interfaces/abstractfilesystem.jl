@@ -1,7 +1,25 @@
 """
-    AbstractFilesystem
+    AbstractFilesystem{H}
+
+Abstract type for filesystems, each of which names the type `H` of the handles
+it resolves paths to.
+
+A filesystem and its handle type refer to each other, and so must be declared
+together in a `typegroup`:
+
+```julia
+typegroup
+    struct MyFilesystem <: AbstractFilesystem{MyHandle} end
+    struct MyHandle <: AbstractFileHandle{MyFilesystem, MyHandle}
+        # ...
+    end
+end
+```
+
+Paths within a filesystem are [`FilePath`](@ref)s; a filesystem does not define
+a path type of its own.
 """
-abstract type AbstractFilesystem end
+abstract type AbstractFilesystem{H} end # `H` cannot be bounded: a `typegroup` has not resolved it yet (`FilePath` checks it)
 
 """
     AbstractFileHandle{F<:AbstractFilesystem} <: AbstractHandle
