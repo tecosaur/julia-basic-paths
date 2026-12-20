@@ -348,7 +348,13 @@ if POSIX
             @test mapreducepath(_ -> 1, +, root; followlinks = true) == 8
             @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "linkfile"]
             @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 4
-            @test mapreducepath(_ -> 1, +, root; descendif = e -> bname(e) != "sub") == 6
+            @test mapreducepath(_ -> 1, +, root; ignore = e -> bname(e) == "sub") == 5
+            @test leaves(root; ignore = e -> endswith(bname(e), ".txt")) == ["linkdir", "linkfile"]
+            symlink(d, joinpath(d, "sub", "back")) # a link to a directory that it is within
+            @test mapreducepath(_ -> 1, +, root) == 8
+            @test mapreducepath(_ -> 1, +, root; followlinks = true) == 10
+            @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "back", "back", "linkfile"]
+            rm(joinpath(d, "sub", "back"))
             @test mapreducepath(_ -> 1, +, parse(Paths.LocalFilepath, joinpath(d, "a.txt"))) == 1
             @test mapreducepath(_ -> 1, _ -> 0, +, root) == 3
             @test sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, collect ∘ Iterators.flatten, root)) == ["a.txt", "b.txt", "linkdir", "linkfile"]
@@ -461,7 +467,13 @@ end
     @test mapreducepath(_ -> 1, +, root; followlinks = true) == 8
     @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "linkfile"]
     @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 4
-    @test mapreducepath(_ -> 1, +, root; descendif = e -> bname(e) != "sub") == 6
+    @test mapreducepath(_ -> 1, +, root; ignore = e -> bname(e) == "sub") == 5
+    @test leaves(root; ignore = e -> endswith(bname(e), ".txt")) == ["linkdir", "linkfile"]
+    symlink("/", M("/sub/back")) # a link to a directory that it is within
+    @test mapreducepath(_ -> 1, +, root) == 8
+    @test mapreducepath(_ -> 1, +, root; followlinks = true) == 10
+    @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "back", "back", "linkfile"]
+    rm(M("/sub/back"))
     @test mapreducepath(_ -> 1, +, M("/a.txt")) == 1
     @test mapreducepath(_ -> 1, _ -> 0, +, root) == 3
     @test mapreducepath(_ -> nothing, _ -> 1, (_, dmax) -> dmax + 1, depths -> maximum(depths, init = 0), root) == 3

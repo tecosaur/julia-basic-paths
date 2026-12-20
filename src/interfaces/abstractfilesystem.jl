@@ -396,13 +396,14 @@ Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
 # Path: mapreduce
 
-struct MapReducer{BF, LF, MF, RF, DF}
+struct MapReducer{BF, LF, MF, RF, IF}
     branchfn::BF
     leaffn::LF
     mergefn::MF
     reducefn::RF
-    descendif::DF
+    ignore::IF
     followlinks::Bool
+    within::Vector{NTuple{2, UInt}} # the directories being walked, by device and inode: kept only to follow links
 end
 
 # `(b, vs) -> reduce(op, vs; init = b)` boxes its kwargs and generator and defeats inference in the recursion
@@ -419,20 +420,28 @@ end
 
 (m::MapReducer)(node) = m(node, children(node))
 
-# REVIEW: thread a per-directory context (branchfn's value) down to leaffn/descendif, for paths, depth, and inherited rules
 function (m::MapReducer)(node, entries)
     isnothing(entries) && return m.leaffn(node)
-    value(entry) = if (m.followlinks || !islink(entry)) && isdir(entry) && m.descendif(entry)
-        m(entry)
-    else
-        m.leaffn(entry)
-    end
-    m.mergefn(m.branchfn(node), m.reducefn(Iterators.map(value, entries)))
+    value(entry) = if (m.followlinks || !islink(entry)) && isdir(entry) entered(m, entry) else m.leaffn(entry) end
+    m.mergefn(m.branchfn(node), m.reducefn(Iterators.map(value, Iterators.filter(!m.ignore, entries))))
 end
 
+# A link is followed only to a directory that it is not within, or the walk would never end
+function entered(m::MapReducer, dir)
+    m.followlinks || return m(dir)
+    id = fileid(dir)
+    islink(dir) && id in m.within && return m.leaffn(dir)
+    push!(m.within, id)
+    value = m(dir)
+    pop!(m.within)
+    value
+end
+
+fileid(dir) = (st = stat(dir); (UInt(st.device), UInt(st.inode)))
+
 """
-    mapreducepath(branchfn::Function, leaffn::Function, mergefn::Function, reducefn::Function, path::Path; [descendif::Function, followlinks::Bool])
-    mapreducepath([branchfn::Function = leaffn], leaffn::Function, reduceop::Function, path::Path; [descendif::Function, followlinks::Bool])
+    mapreducepath(branchfn::Function, leaffn::Function, mergefn::Function, reducefn::Function, path::Path; [ignore::Function, followlinks::Bool])
+    mapreducepath([branchfn::Function = leaffn], leaffn::Function, reduceop::Function, path::Path; [ignore::Function, followlinks::Bool])
 
 Traverse a filesystem, accumulating mapped values.
 
@@ -443,9 +452,14 @@ results are then reduced with either `reduceop`, folding the children's values
 onto the branch value (`reduce(reduceop, L..., init = B)`), or
 `mergefn(B, reducefn(L...))`, where `reducefn` must handle an empty iterator.
 
+An entry for which `ignore` is true is left out altogether: it is passed to
+neither function, and is not entered if it is a directory. Symbolic links to
+directories are leaves unless `followlinks` is set, and even then a link to a
+directory that it is within is a leaf, so that the traversal ends.
+
 The traversal is a complete fold of the tree: it cannot stop early, visits
-entries in no particular order (so `reducefn`/`reduceop` should be
-associative), and does not expose depth. Entries are only guaranteed valid
+entries in no particular order (so `reducefn`/`reduceop` should be associative
+and commutative), and does not expose depth. Entries are only guaranteed valid
 within the calls made for the directory that contains them; resolve anything
 you want to keep (such as a path or `stat`) inside `leaffn`. If `reduceop` is
 used, it should be a binary function that combines two values
@@ -483,11 +497,14 @@ Find the most steps one could take starting from a path:
 maxdepth(path) = mapreducepath(_ -> nothing, _ -> 1, (_, dmax) -> dmax + 1, depths -> maximum(depths, init=0), path)
 ```
 """
-mapreducepath(branchfn::FB, leaffn::FL, mergefn::FM, reducefn::FR, path::Path; descendif::FD = Returns(true), followlinks::Bool = false) where {FB <: Function, FL <: Function, FM <: Function, FR <: Function, FD <: Function} =
-    MapReducer(branchfn, leaffn, mergefn, reducefn, descendif, followlinks)(path)
+function mapreducepath(branchfn::FB, leaffn::FL, mergefn::FM, reducefn::FR, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FB <: Function, FL <: Function, FM <: Function, FR <: Function, FI <: Function}
+    within = NTuple{2, UInt}[]
+    followlinks && push!(within, fileid(path))
+    MapReducer(branchfn, leaffn, mergefn, reducefn, ignore, followlinks, within)(path)
+end
 
-mapreducepath(branchfn::FB, leaffn::FL, op::FO, path::Path; descendif::FD = Returns(true), followlinks::Bool = false) where {FB <: Function, FL <: Function, FO <: Function, FD <: Function} =
-    mapreducepath(branchfn, leaffn, SeededFold(op), identity, path; descendif, followlinks)
+mapreducepath(branchfn::FB, leaffn::FL, op::FO, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FB <: Function, FL <: Function, FO <: Function, FI <: Function} =
+    mapreducepath(branchfn, leaffn, SeededFold(op), identity, path; ignore, followlinks)
 
-mapreducepath(nodefn::FN, op::FO, path::Path; descendif::FD = Returns(true), followlinks::Bool = false) where {FN <: Function, FO <: Function, FD <: Function} =
-    mapreducepath(nodefn, nodefn, op, path; descendif, followlinks)
+mapreducepath(nodefn::FN, op::FO, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FN <: Function, FO <: Function, FI <: Function} =
+    mapreducepath(nodefn, nodefn, op, path; ignore, followlinks)
