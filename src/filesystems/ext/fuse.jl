@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using Base.Filesystem: S_IFMT, S_IFREG
-using ..Paths: AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, handle, children, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, root, handle, children, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -189,10 +189,11 @@ end
 Base.show(io::IO, mount::Mount) = print(io, "Mount(", repr(mount.mountpoint), ", ", length(mount.nodes), " nodes)")
 
 """
-    mount(root::Path, mountpoint::LocalFilepath) -> Mount
+    mount(root::Union{Path, AbstractFilesystem}, mountpoint::LocalFilepath) -> Mount
 
-Serve the directory `root` at the existing, empty directory `mountpoint`
-through FUSE, until the `Mount` that is returned is `close`d.
+Serve the directory `root`, or the whole of a filesystem, at the existing,
+empty directory `mountpoint` through FUSE, until the `Mount` that is returned
+is `close`d.
 
 Hard links cannot be made through a mount: the kernel asks for one of what it
 holds a reference to, and the interface makes them only of a path.
@@ -205,6 +206,8 @@ function mount(root::ActualPath, mountpoint::LocalFilepath)
     isdir(root) || throw(ArgumentError("Cannot mount $root, which is not a directory"))
     Mount(root, fusedevice(mountpoint), mountpoint)
 end
+
+mount(fs::AbstractFilesystem, mountpoint::LocalFilepath) = mount(root(fs), mountpoint)
 
 function Base.close(mount::Mount)
     ismount(mount.mountpoint) && run(`fusermount3 -u -- $(mount.mountpoint)`)

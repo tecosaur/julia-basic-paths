@@ -195,6 +195,7 @@ if mountable()
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         write(p"$mem/f.txt", "one"); mkdir(p"$mem/d"); write(p"$mem/d/deep.txt", "x" ^ 300_000)
         symlink(P("f.txt"), p"$mem/link"); symlink(P("/d"), p"$mem/dlink"); hardlink(p"$mem/f.txt", p"$mem/hard")
+        mounted(at -> (@test output(`cat $at/f.txt`) == "one"), Paths.filesystem(mem))
         mounted(mem) do at
             @test output(`cat $at/f.txt`) == output(`cat $at/link`) == "one"
             @test split(output(`ls $at`)) == ["d", "dlink", "f.txt", "hard", "link"]
