@@ -518,6 +518,35 @@ end
     @test all(isreadable, Paths.children(M("/d"))) && !any(isexecutable, Paths.children(M("/d")))
 end
 
+@testset "in-memory files larger than a block" begin
+    fs, block = Paths.MemoryFilesystem(), Paths.MEMORY_BLOCK
+    M(s) = Paths.MemoryFilepath(fs, s)
+    data = rand(UInt8, 2block + 100)
+    open(M("/big"); write = true, create = true) do io
+        foreach(part -> write(io, part), Iterators.partition(data, 3000))
+    end
+    @test filesize(M("/big")) == length(data) && read(M("/big")) == data
+    open(M("/big"); read = true, write = true) do io
+        seek(io, block - 2); write(io, "spans")
+        seek(io, block - 3); @test read(io, 7) == [data[block - 2]; codeunits("spans"); data[block + 4]]
+        truncate(io, UInt64(block + 5)); @test filesize(io) == block + 5
+        truncate(io, 2block + 7)
+        seek(io, block); @test read(io) == [codeunits("ans"); data[block + 4:block + 5]; zeros(UInt8, block + 2)]
+        truncate(io, 0); @test eof(io) && isempty(read(M("/big")))
+    end
+    write(M("/exact"), view(data, 1:block)); @test read(M("/exact")) == view(data, 1:block)
+    # The blocks that a file gives up are taken by ones that grow, which are to see nothing of what they held
+    write(M("/gone"), fill(0xff, 4block)); held = open(M("/gone"))
+    rm(M("/gone")); @test isempty(fs.spare) && read(held) == fill(0xff, 4block)
+    close(held); @test length(fs.spare) == 3
+    open(io -> truncate(io, 3block + 9), M("/grown"); write = true, create = true)
+    @test isempty(fs.spare) && read(M("/grown")) == zeros(UInt8, 3block + 9)
+    open(io -> (truncate(io, block); seekend(io); write(io, "ab"); truncate(io, 2block)), M("/grown"); write = true)
+    @test length(fs.spare) == 2 && read(M("/grown")) == [zeros(UInt8, block); codeunits("ab"); zeros(UInt8, block - 2)]
+    rm(M("/grown")); @test length(fs.spare) == 3
+end
+
+
 typegroup
     struct StubFilesystem <: Paths.AbstractFilesystem{StubHandle}
         readonly::Bool
