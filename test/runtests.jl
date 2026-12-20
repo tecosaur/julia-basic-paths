@@ -1620,7 +1620,7 @@ if Sys.iswindows()
 end
 
 @testset "windows NT helpers" begin
-    @test Paths.ntpath("C:\\x") == "\\??\\C:\\x"
+    @test Paths.ntpath("C:\\x") == "\\??\\C:\\x" && Paths.ntpath("C:") == "\\??\\C:\\"
     @test Paths.ntpath("\\\\?\\C:\\x") == "\\??\\C:\\x"
     @test Paths.ntpath("\\\\srv\\share\\f") == "\\??\\UNC\\srv\\share\\f"
     @test Paths.ntpath("\\\\?\\UNC\\srv\\share") == "\\??\\UNC\\srv\\share"

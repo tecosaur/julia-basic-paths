@@ -118,6 +118,7 @@ function ntpath(path::AbstractString)
     startswith(path, "\\\\?\\") && return "\\??\\" * path[5:end] # long-path prefix
     startswith(path, "\\\\") && return "\\??\\UNC\\" * path[3:end]
     startswith(path, '\\') && return "\\??\\" * first(pwd(), 2) * path # rooted on the current drive
+    endswith(path, ':') && return "\\??\\" * path * '\\' # a drive's root directory: without the separator it is the volume
     "\\??\\" * path
 end
 
