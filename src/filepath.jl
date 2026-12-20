@@ -116,7 +116,7 @@ Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src
 Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)
 
 for (f, arguments) in METADATA
-    @eval $f(path::ActualPath, $(arguments...)) = ($f(base(path), path.path, $(first.(getproperty.(arguments, :args))...)); path)
+    @eval $f(path::ActualPath, $(arguments...)) = ($f(base(path), path.path, $(map(argument -> first(argument.args), arguments)...)); path)
 end
 Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
@@ -222,7 +222,7 @@ end
 Base.stat(hdl::PathHandle) = if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end
 
 for (f, arguments) in METADATA
-    names = first.(getproperty.(arguments, :args))
+    names = map(argument -> first(argument.args), arguments)
     @eval $f(hdl::PathHandle, $(arguments...)) = $f(hdl.fs, hdl.path, $(names...))
     @eval $f(hdl::PathHandle{F, P}, path::P, $(arguments...)) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path), $(names...))
 end
