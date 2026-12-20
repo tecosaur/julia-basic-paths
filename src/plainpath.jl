@@ -79,16 +79,12 @@ Base.:(==)(a::P, b::P) where {P <: PlainPath} = String(a) == String(b)
 
 Base.hash(p::P, h::UInt) where {P <: PlainPath} = hash(String(p), hash(P, h))
 
+# One comparison of bytes, and then of the byte at which a segment would have to end
 function Base.startswith(a::P, b::P) where {P <: PlainPath}
     astr, bstr = String(a), String(b)
-    if ncodeunits(astr) < ncodeunits(bstr)
-        false
-    elseif ncodeunits(astr) == ncodeunits(bstr)
-        astr == bstr
-    else
-        startswith(astr, bstr) && (endswith(bstr, separator(P)) ||
-                                   codeunit(astr, ncodeunits(bstr) + 1) == separatorbyte(P))
-    end
+    na, nb = ncodeunits(astr), ncodeunits(bstr)
+    na >= nb && (GC.@preserve astr bstr iszero(Base.memcmp(pointer(astr), pointer(bstr), nb))) || return false
+    na == nb || codeunit(astr, nb + 1) == separatorbyte(P) || codeunit(bstr, nb) == separatorbyte(P)
 end
 
 # The order of containment: a path comes before those that lie within it
@@ -97,13 +93,9 @@ Base.:(>)(a::P, b::P) where {P <: PlainPath} = b < a
 
 function Base.endswith(a::P, b::P) where {P <: PlainPath}
     astr, bstr = String(a), String(b)
-    if ncodeunits(astr) < ncodeunits(bstr)
-        false
-    elseif ncodeunits(astr) == ncodeunits(bstr)
-        astr == bstr
-    else
-        endswith(astr, bstr) && codeunit(astr, ncodeunits(astr) - ncodeunits(bstr)) == separatorbyte(P)
-    end
+    na, nb = ncodeunits(astr), ncodeunits(bstr)
+    na >= nb && (GC.@preserve astr bstr iszero(Base.memcmp(pointer(astr, na - nb + 1), pointer(bstr), nb))) || return false
+    na == nb || codeunit(astr, na - nb) == separatorbyte(P)
 end
 
 Base.print(io::IO, p::PlainPath) = print(io, String(p))

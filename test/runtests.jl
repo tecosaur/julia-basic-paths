@@ -44,6 +44,10 @@ end
     @test endswith(P("/a/b"), P("b"))
     @test endswith(P("/a/b"), P("a/b"))
     @test !endswith(P("foobar"), P("bar"))
+    @test endswith(P("/a/b"), P("/a/b")) && !endswith(P("b"), P("a/b")) && !startswith(P("/a"), P("/a/b")) && startswith(P("a/b/c"), P("a/b"))
+    @test startswith(WindowsPath("C:\\Users\\ada"), WindowsPath("C:\\Users")) && !startswith(WindowsPath("C:\\Users2"), WindowsPath("C:\\Users"))
+    @test startswith(WindowsPath("C:\\Users"), WindowsPath("C:\\")) && endswith(WindowsPath("C:\\Users\\ada"), WindowsPath("Users\\ada"))
+    @test startswith(p"/a/b", p"/a") && !startswith(p"/ab", p"/a")
 end
 
 @testset "a path has as many segments as it iterates" begin
