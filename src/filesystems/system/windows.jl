@@ -5,7 +5,7 @@
 # xref: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
 
 using Base.Libc: WindowsRawSocket
-using Base.Filesystem: S_IFDIR, S_IFREG
+using Base.Filesystem: S_IFDIR, S_IFREG, S_IFLNK
 
 # Win32 constants
 
@@ -87,6 +87,27 @@ ntsuccess(status::Cint) = status >= 0
 
 doserror(status::Cint) = @ccall "ntdll".RtlNtStatusToDosError(status::Cint)::UInt32
 
+# The `errno` that each Win32 error code amounts to: the rest of the package tells failures apart by `errno`
+const ERRNOS = Dict{UInt32, Int32}(
+    2 => Libc.ENOENT,      # ERROR_FILE_NOT_FOUND
+    3 => Libc.ENOENT,      # ERROR_PATH_NOT_FOUND
+    5 => Libc.EACCES,      # ERROR_ACCESS_DENIED
+    6 => Libc.EBADF,       # ERROR_INVALID_HANDLE
+    17 => Libc.EXDEV,      # ERROR_NOT_SAME_DEVICE
+    19 => Libc.EROFS,      # ERROR_WRITE_PROTECT
+    32 => Libc.EBUSY,      # ERROR_SHARING_VIOLATION
+    80 => Libc.EEXIST,     # ERROR_FILE_EXISTS
+    87 => Libc.EINVAL,     # ERROR_INVALID_PARAMETER
+    123 => Libc.ENOENT,    # ERROR_INVALID_NAME
+    145 => Libc.ENOTEMPTY, # ERROR_DIR_NOT_EMPTY
+    183 => Libc.EEXIST,    # ERROR_ALREADY_EXISTS
+    267 => Libc.ENOTDIR,   # ERROR_DIRECTORY
+    1314 => Libc.EPERM,    # ERROR_PRIVILEGE_NOT_HELD
+    4390 => Libc.EINVAL,   # ERROR_NOT_A_REPARSE_POINT
+)
+
+failed(operation::String, code::Integer = Libc.GetLastError()) = throw(SystemError(operation, get(ERRNOS, code, Libc.EIO)))
+
 """
     ntpath(path::AbstractString) -> String
 
@@ -141,7 +162,7 @@ function ntopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}
         status
     end
     ntsuccess(status) && return result[]
-    Base.windowserror("NtCreateFile", doserror(status))
+    failed("NtCreateFile", doserror(status))
 end
 
 # Handles
@@ -160,7 +181,9 @@ const LocalBase = Union{LocalFilesystem, LocalFileHandle}
 
 # The root handle and WTF-16 name that `NtCreateFile` resolves
 target(::LocalFilesystem, path::PlatformPath) = C_NULL, transcode(UInt16, ntpath(String(path)))
-target(hdl::LocalFileHandle, path::PlatformPath) = (checkopen(hdl); (hdl.fd, transcode(UInt16, String(path))))
+# NT names have no `.`: the empty name is the directory itself
+target(hdl::LocalFileHandle, path::PlatformPath) =
+    (checkopen(hdl); (hdl.fd, transcode(UInt16, if String(path) == pseudoself(PlatformPath) "" else String(path) end)))
 
 access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
 
@@ -183,7 +206,7 @@ function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
     err = @ccall "kernel32".CloseHandle(hdl.fd::WindowsRawSocket)::Cint
-    iszero(err) && Base.windowserror("CloseHandle")
+    iszero(err) && failed("CloseHandle")
 end
 
 function finalpath(hdl::LocalFileHandle)
@@ -192,7 +215,7 @@ function finalpath(hdl::LocalFileHandle)
     n = @ccall "kernel32".GetFinalPathNameByHandleW(hdl.fd::WindowsRawSocket,
                                                      buf::Ptr{UInt16}, length(buf)::UInt32,
                                                      UInt32(0)::UInt32)::UInt32 # 0 = VOLUME_NAME_DOS
-    iszero(n) && Base.windowserror("GetFinalPathNameByHandleW")
+    iszero(n) && failed("GetFinalPathNameByHandleW")
     n > length(buf) && error("Path too long for the name buffer")
     path = transcode(String, view(buf, 1:n))
     startswith(path, "\\\\?\\UNC\\") && return "\\\\" * path[9:end]
@@ -225,14 +248,20 @@ function fileinformation(hdl::LocalFileHandle)
     info = Ref{BY_HANDLE_FILE_INFORMATION}()
     ok = @ccall "kernel32".GetFileInformationByHandle(hdl.fd::WindowsRawSocket,
                                                       info::Ptr{BY_HANDLE_FILE_INFORMATION})::Cint
-    iszero(ok) && Base.windowserror("GetFileInformationByHandle")
+    iszero(ok) && failed("GetFileInformationByHandle")
     info[]
 end
 
 function statinterpret(desc::String, info::BY_HANDLE_FILE_INFORMATION, err::Int32)
     attrs, size = info[1], UInt64(info[9]) << 32 | UInt64(info[10])
     perms = if iszero(attrs & FILE_ATTRIBUTE_READONLY) 0o777 else 0o555 end
-    mode = if iszero(attrs & FILE_ATTRIBUTE_DIRECTORY) S_IFREG | (perms & 0o666) else S_IFDIR | perms end
+    mode = if !iszero(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        S_IFLNK | 0o777
+    elseif iszero(attrs & FILE_ATTRIBUTE_DIRECTORY)
+        S_IFREG | (perms & 0o666)
+    else
+        S_IFDIR | perms
+    end
     Base.Filesystem.StatStruct(
         desc,
         UInt(info[8]),                        # dev: volume serial number
@@ -266,7 +295,7 @@ function duphandle(fd::WindowsRawSocket)
     ok = @ccall "kernel32".DuplicateHandle(proc::Ptr{Cvoid}, fd::WindowsRawSocket,
                                           proc::Ptr{Cvoid}, dup::Ptr{WindowsRawSocket},
                                           0::UInt32, 0::Cint, 0x2::UInt32)::Cint # DUPLICATE_SAME_ACCESS
-    iszero(ok) && Base.windowserror("DuplicateHandle")
+    iszero(ok) && failed("DuplicateHandle")
     dup[]
 end
 
@@ -364,7 +393,7 @@ function Base.close(reader::DirReader)
     isopen(reader) || return
     reader.open = false
     err = @ccall "kernel32".CloseHandle(reader.fd::WindowsRawSocket)::Cint
-    iszero(err) && Base.windowserror("CloseHandle")
+    iszero(err) && failed("CloseHandle")
 end
 
 """
@@ -390,6 +419,8 @@ handle(entry::DirEntry; read::Bool = false, write::Bool = false) = openat(target
 Base.open(entry::DirEntry; kwargs...) = openio(entry.reader.fd, entry.name; kwargs...)
 
 Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", relpath(entry), ')')
+
+donewith(reader::DirReader) = close(reader)
 
 opendir(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, dir::LocalFilepath) =
     DirReader(ntopen(root, wname, DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS), dir)
@@ -428,11 +459,11 @@ function Base.iterate(reader::DirReader, ::Nothing)
             n = Int(iosb[].Information)
             if iszero(n) # the end of the listing; the handle stays open so that entries remain resolvable
                 (status == STATUS_NO_MORE_FILES || ntsuccess(status)) && return
-                Base.windowserror("NtQueryDirectoryFile", doserror(status))
+                failed("NtQueryDirectoryFile", doserror(status))
             end
             # A warning status (such as STATUS_NO_MORE_FILES) may still deliver a final batch of records
             reinterpret(UInt32, status) >= 0xC0000000 &&
-                Base.windowserror("NtQueryDirectoryFile", doserror(status))
+                failed("NtQueryDirectoryFile", doserror(status))
             reader.pos, reader.len = 0, n
         end
         record = reader.pos
@@ -494,15 +525,14 @@ end
 
 # Mutation
 #
-# FIXME: Written from the documentation of each call, and never run.
+# FIXME: Written from the documentation of each call, and run under Wine alone, never on Windows.
 
 const DELETE = 0x00010000
 const FILE_WRITE_ATTRIBUTES = 0x00000100
-const FILE_DELETE_ON_CLOSE = 0x00001000
 const FILE_ATTRIBUTE_NORMAL = 0x00000080
 
 # Members of `FILE_INFORMATION_CLASS`
-const FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_LINK_INFORMATION = 4, 10, 11
+const FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_LINK_INFORMATION, FILE_DISPOSITION_INFORMATION = 4, 10, 11, 13
 
 # Open what `path` names from `base`, itself and not what a link there leads to, for `f` to use
 function opened(f::F, base::LocalBase, path::PlatformPath, desired::UInt32, disposition::UInt32 = FILE_OPEN, options::UInt32 = UInt32(0)) where {F}
@@ -511,7 +541,7 @@ function opened(f::F, base::LocalBase, path::PlatformPath, desired::UInt32, disp
     try
         f(fd)
     finally
-        iszero(@ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint) && Base.windowserror("CloseHandle")
+        iszero(@ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint) && failed("CloseHandle")
     end
 end
 
@@ -519,7 +549,7 @@ function setinformation(fd::WindowsRawSocket, class::Integer, info::Vector{UInt8
     iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
     status = @ccall "ntdll".NtSetInformationFile(fd::WindowsRawSocket, iosb::Ptr{IO_STATUS_BLOCK}, info::Ptr{UInt8},
                                                 length(info)::UInt32, class::Cint)::Cint
-    ntsuccess(status) || Base.windowserror("NtSetInformationFile", doserror(status))
+    ntsuccess(status) || failed("NtSetInformationFile", doserror(status))
     nothing
 end
 
@@ -528,7 +558,7 @@ Base.mkdir(base::LocalBase, path::PlatformPath; mode::Integer = 0o777) =
 
 function Base.rm(base::LocalBase, path::PlatformPath; recursive::Bool = false)
     recursive && return removetree(base, path)
-    opened(Returns(nothing), base, path, DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE)
+    opened(fd -> setinformation(fd, FILE_DISPOSITION_INFORMATION, UInt8[true]), base, path, DELETE) # marked, and gone once closed
 end
 
 function Base.touch(base::LocalBase, path::PlatformPath)
@@ -598,7 +628,7 @@ function reparsetarget(fd::WindowsRawSocket)
     data, returned = zeros(UInt8, 16384), Ref{UInt32}(0)
     ok = @ccall "kernel32".DeviceIoControl(fd::WindowsRawSocket, FSCTL_GET_REPARSE_POINT::UInt32, C_NULL::Ptr{Cvoid}, 0::UInt32,
                                            data::Ptr{UInt8}, length(data)::UInt32, returned::Ptr{UInt32}, C_NULL::Ptr{Cvoid})::Cint
-    iszero(ok) && Base.windowserror("DeviceIoControl")
+    iszero(ok) && failed("DeviceIoControl")
     field(offset) = Int(only(reinterpret(UInt16, data[offset + 1:offset + 2])))
     names = if only(reinterpret(UInt32, data[1:4])) == IO_REPARSE_TAG_SYMLINK 20 else 16 end
     offset, len = if iszero(field(14)); (field(8), field(10)) else (field(12), field(14)) end
@@ -613,7 +643,7 @@ function Base.symlink(linked::AbstractString, base::LocalBase, path::PlatformPat
     directory = isdir(if isabspath(linked) linked else joinpath(dirname(link), linked) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
     ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(link)::Ptr{UInt16}, Base.cwstring(linked)::Ptr{UInt16}, flags::UInt32)::UInt8
-    iszero(ok) && Base.windowserror("CreateSymbolicLinkW")
+    iszero(ok) && failed("CreateSymbolicLinkW")
     nothing
 end
 
@@ -622,6 +652,6 @@ Base.hardlink(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::Pl
 
 function copyfile(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath)
     ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 0::Cint)::Cint
-    iszero(ok) && Base.windowserror("CopyFileW")
+    iszero(ok) && failed("CopyFileW")
     nothing
 end

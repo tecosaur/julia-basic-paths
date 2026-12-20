@@ -490,10 +490,10 @@ end
     @test mtime(M("/d")) > dirtime
     hdl, entry = handle(M("/d/t")), only(Paths.children(M("/d")))
     rm(M("/d/t"))
-    @test errno(() -> stat(hdl)) == errno(() -> read(hdl)) == errno(() -> stat(entry)) == Libc.ESTALE
+    @test errno(() -> stat(hdl)) == errno(() -> read(hdl)) == errno(() -> stat(entry)) == Paths.ESTALE
     dir = handle(M("/d"))
     rm(M("/d"))
-    @test errno(() -> Paths.children(dir)) == Libc.ESTALE
+    @test errno(() -> Paths.children(dir)) == Paths.ESTALE
     mkdir(M("/d"))
     symlink("target", M("/d/link")); symlink("link", M("/d/chain")); symlink("/d/touched", M("/d/toucher"))
     write(M("/d/chain"), "via")
@@ -620,7 +620,7 @@ end
 @testset "mutation" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     function exercise(root, handleof_root)
-        at(parts...) = joinpath(root, P(joinpath(parts...)))
+        at(parts...) = joinpath(root, P(join(parts, '/')))
         @test mkdir(at("d")) == at("d")
         @test isdir(stat(at("d")))
         @test errno(() -> mkdir(at("d"))) == Libc.EEXIST
@@ -689,8 +689,8 @@ end
 @testset "copying and moving" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     function exercise(root, elsewhere)
-        at(parts...) = joinpath(root, P(joinpath(parts...)))
-        away(parts...) = joinpath(elsewhere, P(joinpath(parts...)))
+        at(parts...) = joinpath(root, P(join(parts, '/')))
+        away(parts...) = joinpath(elsewhere, P(join(parts, '/')))
         mkdir(at("d")); write(at("d", "f.txt"), "one")
         mkdir(at("d", "inner")); write(at("d", "inner", "deep.txt"), "x")
         symlink("f.txt", at("d", "link")); symlink("nowhere", at("d", "dangling"))
@@ -930,7 +930,7 @@ end
 end
 
 end
-# Written with the operations it tests, and like them never run
+# Passes under Wine, which is as near to Windows as it has been run
 Sys.iswindows() && @testset "windows mutation, metadata and links" begin
     mktempdir() do d
         root = parse(Paths.LocalFilepath, d)

@@ -186,6 +186,9 @@ some. Defaults to `false`.
 """
 Base.isreadonly(::AbstractFilesystem) = false
 
+# The `errno` of a handle to what is no longer there, which Windows has no name for
+const ESTALE = @static if isdefined(Libc, :ESTALE) Libc.ESTALE else Int32(116) end
+
 unsupported(operation::String, base::FilesystemBase, path) =
     throw(SystemError(operation, if isreadonly(filesystem(base)) Libc.EROFS else Libc.EOPNOTSUPP end, string(path)))
 
@@ -208,6 +211,18 @@ for f in (:mkdir, :touch, :rm)
     @eval Base.$f(base::FilesystemBase, path::AbstractPath; kwargs...) = unsupported($(string(f)), base, path)
 end
 
+# The names of the `entries` of a directory, read at once so that the listing holds nothing open on it after
+function entrynames(entries)
+    try
+        [String(basename(entry)) for entry in entries]
+    finally
+        donewith(entries)
+    end
+end
+
+entrynames(::Nothing) = String[]
+donewith(entries) = nothing
+
 """
     removetree(base, path)
 
@@ -221,7 +236,7 @@ function removetree(base::FilesystemBase, path::P) where {P <: AbstractPath}
     if isdir(lstat(base, path))
         dir = handle(base, path)
         try
-            foreach(name -> removetree(dir, P(name)), [String(basename(entry)) for entry in children(dir)])
+            foreach(name -> removetree(dir, P(name)), entrynames(children(dir)))
         finally
             close(dir)
         end

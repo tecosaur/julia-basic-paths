@@ -142,7 +142,7 @@ end
 
 # A handle or entry outlives its node when that is removed
 function live(fs::MemoryFilesystem, node::UInt)
-    haskey(fs.names, node) || throw(SystemError("lookup", Libc.ESTALE))
+    haskey(fs.names, node) || throw(SystemError("lookup", ESTALE))
     node
 end
 

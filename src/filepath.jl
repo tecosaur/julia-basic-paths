@@ -110,7 +110,7 @@ function Base.rm(path::ActualPath; recursive::Bool = false)
     path
 end
 
-Base.readdir(path::ActualPath) = sort!([String(basename(entry)) for entry in something(children(path), ())])
+Base.readdir(path::ActualPath) = sort!(entrynames(children(path)))
 
 Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src), src.path, base(dst), dst.path; kwargs...); dst)
 Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)
@@ -159,8 +159,7 @@ function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBa
         mkdir(tobase, topath)
         dir, todir = handle(base, path), handle(tobase, topath)
         try
-            for entry in children(dir)
-                name = String(basename(entry))
+            for name in entrynames(children(dir))
                 copytree(dir, typeof(path)(name), todir, typeof(topath)(name), follow_symlinks)
             end
         finally
