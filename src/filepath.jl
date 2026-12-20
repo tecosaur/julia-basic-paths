@@ -186,6 +186,8 @@ end
 sameentry(a, base::FilesystemBase, b, tobase::FilesystemBase) =
     !iszero(a.inode) && filesystem(base) === filesystem(tobase) && Base.samefile(a, b)
 
+Base.samefile(a::AbstractFileHandle, b::AbstractFileHandle) = sameentry(stat(a), a, stat(b), b)
+
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
 inside(inner::ActualPath, outer::ActualPath) =
     inner isa FilePath && outer isa FilePath && inner.fs === outer.fs && inner.path != outer.path && startswith(inner.path, outer.path)

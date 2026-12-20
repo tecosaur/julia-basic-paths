@@ -1308,6 +1308,20 @@ end
     end
 end
 
+@testset "the same file, by its handles" begin
+    mem = Paths.root(Paths.MemoryFilesystem())
+    write(p"$mem/a", "x"); write(p"$mem/b", "x"); hardlink(p"$mem/a", p"$mem/again"); symlink(P("a"), p"$mem/link")
+    @test samefile(handle(p"$mem/a"), handle(p"$mem/again")) && samefile(handle(p"$mem/a"), handle(p"$mem/link"))
+    @test !samefile(handle(p"$mem/a"), handle(p"$mem/b")) && !samefile(handle(p"$mem/a"), handle(p"$mem/link"; follow = false))
+    other = Paths.root(Paths.MemoryFilesystem())
+    write(p"$other/a", "x")
+    @test !samefile(handle(p"$mem/a"), handle(p"$other/a"))
+    kv = KeyValueFilesystem(Dict("a" => "x", "b" => "x"))
+    @test !samefile(handle(Paths.FilePath(kv, P("/a"))), handle(Paths.FilePath(kv, P("/b"))))
+    snapshot = Paths.root(Paths.SnapshotFilesystem(Paths.ObjectStore(), mem))
+    @test samefile(handle(p"$snapshot/a"), handle(p"$snapshot/b"))
+end
+
 @testset "snapshots, whose handles are hashes" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
