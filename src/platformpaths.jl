@@ -24,7 +24,8 @@ Split `path` into its drive (empty when it has none) and the path relative to it
 """
 function Base.splitdrive(path::WindowsPath)
     drive = windowsdrive(String(path))
-    String(drive), WindowsPath(String(chopprefix(String(path), drive)))
+    isempty(drive) && return "", path
+    String(drive), WindowsPath(String(lstrip(chopprefix(String(path), drive), '\\')))
 end
 
 # Validation
@@ -137,7 +138,12 @@ windowsdrive(path::AbstractString) = something(match(WINDOWS_DRIVE_RE, path).cap
 The leading text of `path` that names its root as a `P`, empty when `path` is relative.
 """
 rootprefix(::Type{PosixPath}, path::AbstractString) = SubString(path, 1, Int(startswith(path, '/')))
-rootprefix(::Type{WindowsPath}, path::AbstractString) = windowsdrive(path)
+# Without a drive, a leading separator is still a root: that of whichever drive is current
+function rootprefix(::Type{WindowsPath}, path::AbstractString)
+    drive = windowsdrive(path)
+    isempty(drive) || return drive
+    SubString(path, 1, Int(startswith(path, ('\\', '/'))))
+end
 
 Base.parse(::Type{WindowsPath}, path::AbstractString) = WindowsPath(path)
 
@@ -160,7 +166,7 @@ function parsepath(path::String, rootlen::Int; separators::Tuple{Vararg{Char}}, 
                    pseudoself::String = ".", pseudoparent::String = "..") where {F}
     sepbytes = map(UInt8, separators)
     sep = first(sepbytes)
-    rootsep = if iszero(rootlen) 0 else rootlen + (codeunit(path, rootlen) != sep) end
+    rootsep = if iszero(rootlen) 0 else rootlen + (codeunit(path, rootlen) ∉ sepbytes) end
     function materialise(n::Int)
         buf = Base._string_n(ncodeunits(path))
         GC.@preserve buf for i in 1:n

@@ -117,6 +117,7 @@ Convert a Win32-style path (`C:\\…`, `\\\\server\\share`) into the NT namespac
 function ntpath(path::AbstractString)
     startswith(path, "\\\\?\\") && return "\\??\\" * path[5:end] # long-path prefix
     startswith(path, "\\\\") && return "\\??\\UNC\\" * path[3:end]
+    startswith(path, '\\') && return "\\??\\" * first(pwd(), 2) * path # rooted on the current drive
     "\\??\\" * path
 end
 

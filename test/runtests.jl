@@ -5,6 +5,7 @@ const P = PosixPath
 
 # The local filesystem is tested wherever it is POSIX; only Linux has a way to count the descriptors left open
 const POSIX = !Sys.iswindows()
+native(path::String) = replace(path, '/' => Paths.separator(Paths.PlatformPath)) # as the platform spells it
 openfds() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
 
 @testset "joinpath with pseudoparent segments" begin
@@ -51,6 +52,18 @@ end
     end
     @test collect(P("/")) == ["/"] && collect(P("/a/b")) == ["/", "a", "b"] && collect(P("a/b")) == ["a", "b"]
     @test collect(WindowsPath("C:\\Users\\ada")) == ["C:\\", "Users", "ada"] && collect(WindowsPath("C:\\")) == [String(WindowsPath("C:\\"))]
+end
+
+@testset "a Windows path rooted on no drive" begin
+    path = WindowsPath("/srv/data")
+    @test String(path) == "\\srv\\data" && isabsolute(path) && root(path) == WindowsPath("\\") && String(root(path)) == "\\"
+    @test collect(path) == ["\\", "srv", "data"] && parent(path) == WindowsPath("\\srv") && basename(path) == "data" && length(path) == 3
+    @test WindowsPath("\\") == WindowsPath("/") && String(WindowsPath("/")) == "\\" && isnothing(parent(WindowsPath("/")))
+    @test String(joinpath(WindowsPath("/srv"), WindowsPath("x/y"))) == "\\srv\\x\\y" && WindowsPath("/srv/../x") == WindowsPath("/x")
+    @test WindowsPath("/..") == WindowsPath("/") && !isabsolute(WindowsPath("srv/data")) && splitdrive(path) == ("", path)
+    @test_throws Paths.AbsolutePathError joinpath(WindowsPath("C:/a"), WindowsPath("/b"))
+    @test String(p"/srv/data"win) == "\\srv\\data" && startswith(path, WindowsPath("/srv")) && !startswith(path, WindowsPath("srv"))
+    @test String(WindowsPath("C:/x")) == "C:\\x" && String(WindowsPath("//server/share/x")) == "\\\\server\\share\\x"
 end
 
 @testset "broadcasting treats a path as a scalar" begin
@@ -153,7 +166,7 @@ end
     @test p"/a/.." === p"/"
     @test p"/a/../b" === p"/b"
     @test p"//a" === p"/a"
-    @test String(p"../..") == "../.."
+    @test String(p"../..") == native("../..")
     @test p"C:/a/.."win === WindowsPath("C:")
     @test p"C:/a/b"win === WindowsPath("C:/a/b")
     root, up = p"/", ".."
@@ -164,16 +177,16 @@ end
 
 @testset "literal interpolation" begin
     dir, name, segs, bad, num = p"/srv/data", "report", ["a", "b"], "a/b", 1
-    @test String(p"$dir/$name") == "/srv/data/report"
-    @test String(p"$dir/sub/$(name).csv") == "/srv/data/sub/report.csv"
-    @test String(p"$dir/../$name") == "/srv/report"
-    @test String(p"$dir/$segs/$name") == "/srv/data/a/b/report"
+    @test String(p"$dir/$name") == native("/srv/data/report")
+    @test String(p"$dir/sub/$(name).csv") == native("/srv/data/sub/report.csv")
+    @test String(p"$dir/../$name") == native("/srv/report")
+    @test String(p"$dir/$segs/$name") == native("/srv/data/a/b/report")
     @test String(p"$name") == "report"
     @test_throws Paths.InvalidSegment p"$dir/$bad"
     @test_throws ArgumentError p"$dir/$num"
     win = p"C:/x"win
     @test p"$win/y" === WindowsPath("C:/x/y")
-    @test_throws ArgumentError p"$dir/$win"
+    @test_throws Union{ArgumentError, Paths.AbsolutePathError} p"$dir/$win"
     @test_throws ArgumentError p"$win/y"posix
     pure, rel = P("/a"), p"x/y"
     @test p"$pure/b/$name" === P("/a/b/report")
@@ -191,7 +204,7 @@ end
     @test_throws ArgumentError p"$mroot/$dir"
     @test_throws ArgumentError p"$mroot/x"posix
     @test_throws ArgumentError p"$dir/x"posix
-    @test p"$(convert(P, dir))/x"posix === P("/srv/data/x") && p"$name/x"posix === P("report/x")
+    @test p"$(convert(Paths.PlatformPath, dir))/x" isa Paths.PlatformPath && p"$name/x"posix === P("report/x")
     @test_throws ArgumentError p"$mroot/$rel"
     @test_throws Paths.InvalidSegment p"$mroot/$bad"
     located(base, leaf) = p"$base/sub/$leaf"
