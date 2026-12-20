@@ -27,7 +27,7 @@
         dir = handle(at("dir"))
         write(Paths.RelativePath(dir, P("inner")), "x"); mkdir(dir, P("sub")); touch(Paths.RelativePath(dir, P("sub/t")))
         @test readdir(at("dir")) == ["inner", "sub"] && isfile(at("dir/sub/t")) && read(Paths.RelativePath(dir, P("../f")), String) == "hello"
-        @test errno(() -> mkdir(at("dir"))) == Libc.EEXIST && errno(() -> rm(at("dir"))) == Libc.ENOTEMPTY && errno(() -> stat(at("nope"))) == Libc.ENOENT
+        @test errno(() -> mkdir(at("dir"))) == Libc.EEXIST && errno(() -> rm(at("dir"))) == Libc.ENOTEMPTY && !ispath(stat(at("nope")))
         Base.rename(at("dir/inner"), at("moved")); hardlink(at("moved"), at("dir/again")); symlink("../moved", at("dir/up"))
         @test read(at("dir/up"), String) == "x" && stat(at("moved")).nlink == 2
         noreplace = errno(() -> Base.rename(at("moved"), at("f"); replace = false))

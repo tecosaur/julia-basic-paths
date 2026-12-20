@@ -234,7 +234,19 @@ function statnode(fs::MemoryFilesystem, node::UInt, desc::String)
 end
 
 Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); statnode(hdl.fs, hdl.node, "<MemoryFileHandle>"))
-Base.stat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path), String(path))
+# The `stat` of what `path` leads to from `base`, through a final symbolic link when `followlink` is set
+function statpath(base::MemoryBase, path::PosixPath, followlink::Bool)
+    (fs, start), desc = origin(base, path), String(path)
+    orabsent(desc) do
+        @lock fs.lock begin
+            found = lookup(fs, start, path)
+            node = if followlink follow(fs, found) else found end
+            if isnothing(node) absent(desc) else statnode(fs, node, desc) end
+        end
+    end
+end
+
+Base.stat(base::MemoryBase, path::PosixPath) = statpath(base, path, true)
 Base.stat(entry::MemoryDirEntry) = statnode(filesystem(entry), resolve(filesystem(entry), entry.node), "<MemoryDirEntry>")
 Base.lstat(entry::MemoryDirEntry) = statnode(filesystem(entry), entry.node, "<MemoryDirEntry>")
 Base.islink(entry::MemoryDirEntry) = islink(lstat(entry))
@@ -450,7 +462,7 @@ utime(hdl::MemoryFileHandle, atime::Real, mtime::Real) = (checkopen(hdl); settim
 
 # Links
 
-Base.lstat(base::MemoryBase, path::PosixPath) = statnode(first(origin(base, path)), locate(base, path, false), String(path))
+Base.lstat(base::MemoryBase, path::PosixPath) = statpath(base, path, false)
 
 function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
     fs, start = origin(base, path)

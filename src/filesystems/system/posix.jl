@@ -139,7 +139,10 @@ end
 function statat(dirfd::RawFD, name, flags::Integer, desc::String)
     statbuf = Ref{StatForm}()
     err = @ccall fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
-    err < 0 && throw(SystemError("fstatat"))
+    if err < 0
+        Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || throw(SystemError("fstatat"))
+        return absent(desc, Libc.errno())
+    end
     statinterpret(desc, statbuf[], err)
 end
 

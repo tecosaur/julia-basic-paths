@@ -81,22 +81,13 @@ for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(
 end
 
 
-# As in Base, a path that leads nowhere is not anything, where its `stat` is an error
-function trystat(statfn::F, located...) where {F}
-    try
-        statfn(located...)
-    catch err
-        err isa SystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
-        nothing
-    end
-end
-
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
-    @eval Base.$f(path::ActualPath) = (st = trystat(stat, path); !isnothing(st) && $f(st))
+    @eval Base.$f(path::ActualPath) = $f(stat(path))
 end
 
+# A path that leads nowhere is not anything, but has no size or times to give
 for f in (:filemode, :filesize, :mtime, :ctime, :uperm, :gperm, :operm, :issetuid, :issetgid, :issticky)
-    @eval Base.$f(path::ActualPath) = $f(stat(path))
+    @eval Base.$f(path::ActualPath) = $f(present(stat(path)))
 end
 
 # Writing
@@ -142,10 +133,10 @@ end
 
 # As in Base, a destination that exists is only replaced when forced, and never by itself
 function vacate(operation::String, src::ActualPath, dst::ActualPath, force::Bool)
-    isnothing(trystat(lstat, dst)) && return
+    ispath(lstat(dst)) || return
     force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
-    from, to = trystat(stat, src), trystat(stat, dst)
-    same = !isnothing(from) && !isnothing(to) && filesystem(base(src)) === filesystem(base(dst)) &&
+    from, to = stat(src), stat(dst)
+    same = ispath(from) && ispath(to) && filesystem(base(src)) === filesystem(base(dst)) &&
         !iszero(from.inode) && Base.samefile(from, to) # without inodes, every file reports zero
     same && throw(ArgumentError("Cannot $operation $src onto itself."))
     rm(dst; recursive = true)
@@ -175,7 +166,7 @@ end
 # Links
 
 Base.lstat(path::ActualPath) = lstat(base(path), path.path)
-Base.islink(path::ActualPath) = (st = trystat(lstat, path); !isnothing(st) && islink(st))
+Base.islink(path::ActualPath) = islink(lstat(path))
 Base.readlink(path::ActualPath) = readlink(base(path), path.path)
 Base.symlink(target::AbstractString, link::ActualPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::ActualPath, dst::ActualPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
@@ -219,7 +210,7 @@ for f in (:children, :(Base.lstat), :(Base.readlink), :(Base.open))
     @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
 end
 
-Base.stat(hdl::PathHandle) = if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end
+Base.stat(hdl::PathHandle) = present(if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end)
 
 for (f, arguments) in METADATA
     names = map(argument -> first(argument.args), arguments)

@@ -334,7 +334,7 @@ if POSIX
             @test open(io -> read(io, String), lfs, pure("a.txt")) == open(io -> read(io, String), h, P("a.txt")) == "x"
             @test map(bname, Paths.children(lfs, pure("sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
             @test only(String(Paths.relpath(e)) for e in Paths.children(Paths.RelativePath(h, P("sub")))) == "sub/b.txt"
-            @test_throws SystemError stat(located("nope"))
+            @test !ispath(stat(located("nope")))
             @test_throws ArgumentError Paths.RelativePath(h, pure("a.txt"))
             @test Paths.RelativePath(h, P("a.txt")) isa Paths.LocalRelpath
             @test openfds() == before
@@ -427,7 +427,7 @@ end
     @test read(M("/sub/c.txt"), String) == "new"
     rm(M("/sub/c.txt"))
     @test_throws ArgumentError stat(fs, P("sub/b.txt"))
-    @test errno(() -> stat(M("/nope"))) == errno(() -> stat(h, P("nope"))) == Libc.ENOENT
+    @test !ispath(stat(M("/nope"))) && !ispath(stat(h, P("nope")))
     close(sub)
     @test_throws ArgumentError Paths.children(sub)
     @test_throws ArgumentError stat(sub, P("b.txt"))
@@ -660,7 +660,7 @@ end
         @test stat(at("d", "hard")).inode == stat(at("d", "f.txt")).inode
         @test stat(at("d", "hard")).nlink == 2
         @test Base.rename(beneath("t"), at("moved")) == at("moved")
-        @test errno(() -> stat(at("d", "t"))) == Libc.ENOENT
+        @test !ispath(stat(at("d", "t")))
         @test isfile(stat(at("moved")))
         write(at("moved"), "two")
         Base.rename(at("moved"), at("d", "f.txt"))
@@ -672,18 +672,18 @@ end
         @test errno(() -> rm(at("d"))) == Libc.ENOTEMPTY
         @test errno(() -> rm(at("missing"))) == Libc.ENOENT
         rm(beneath("link"))
-        @test errno(() -> lstat(at("d", "link"))) == Libc.ENOENT && read(at("d", "f.txt"), String) == "two"
+        @test !ispath(lstat(at("d", "link"))) && read(at("d", "f.txt"), String) == "two"
         @test sort(map(e -> String(basename(e)), Paths.children(at("d")))) == ["f.txt", "hard", "inner"]
         mkdir(dir, P("empty"))
         rm(dir, P("empty"))
-        @test errno(() -> stat(dir, P("empty"))) == Libc.ENOENT
+        @test !ispath(stat(dir, P("empty")))
         close(dir)
         @test_throws ArgumentError mkdir(beneath("closed"))
         symlink("d", at("dlink"))
         rm(at("dlink"))
         @test isdir(stat(at("d")))
         @test rm(at("d"); recursive = true) == at("d")
-        @test errno(() -> stat(at("d"))) == Libc.ENOENT
+        @test !ispath(stat(at("d")))
         @test isempty(collect(Paths.children(handleof_root)))
     end
     memroot = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")

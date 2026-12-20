@@ -122,14 +122,15 @@ function ntpath(path::AbstractString)
 end
 
 """
-    ntopen(root, wname, desired, disposition, options) -> WindowsRawSocket
+    ntcreate(root, wname, desired, disposition, options) -> (status, WindowsRawSocket)
 
-Open a file via `NtCreateFile`. `wname` is a WTF-16 path resolved against the
-directory handle `root` (the Windows analogue of `openat`) or, when `root` is
-`C_NULL`, an absolute `\\??\\`-prefixed path.
+Open a file via `NtCreateFile`, giving its status and, where that is a success,
+the handle opened. `wname` is a WTF-16 path resolved against the directory
+handle `root` (the Windows analogue of `openat`) or, when `root` is `C_NULL`,
+an absolute `\\??\\`-prefixed path.
 """
-function ntopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32,
-                disposition::UInt32, options::UInt32)
+function ntcreate(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32,
+                  disposition::UInt32, options::UInt32)
     length(wname) <= 32767 || throw(ArgumentError("NT object names are limited to 32767 characters"))
     len = UInt16(2 * length(wname))
     us = Ref(UNICODE_STRING(len, len, pointer(wname)))
@@ -162,18 +163,30 @@ function ntopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}
         end
         status
     end
-    ntsuccess(status) && return result[]
-    failed("NtCreateFile", doserror(status))
+    status, result[]
+end
+
+# The handle that `ntcreate` opens, or the error that its failure is
+function ntopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32,
+                disposition::UInt32, options::UInt32)
+    status, fd = ntcreate(root, wname, desired, disposition, options)
+    ntsuccess(status) || failed("NtCreateFile", doserror(status))
+    fd
 end
 
 # Handles
 
-function openat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
-    access, options = if iszero(desired) # attribute-only, for metadata queries and relative opens: the analogue of posix `O_PATH`
+# The access and options that a handle for `desired` is opened with
+function opening(desired::UInt32)
+    if iszero(desired) # attribute-only, for metadata queries and relative opens: the analogue of posix `O_PATH`
         SYNCHRONIZE | FILE_READ_ATTRIBUTES, FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT
     else
         desired | SYNCHRONIZE, FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT
     end
+end
+
+function openat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
+    access, options = opening(desired)
     finalizer(close, LocalFileHandle(ntopen(root, wname, access, FILE_OPEN, options), access, true))
 end
 
@@ -486,7 +499,16 @@ Base.isdir(entry::DirEntry) =
 Base.isfile(entry::DirEntry) =
     if islink(entry) isfile(stat(entry)) else iszero(entry.attrs & FILE_ATTRIBUTE_DIRECTORY) end
 
-function statclose(hdl::LocalFileHandle)
+# The `stat` of what `wname` leads to from `root`, opened for `desired`, or of nothing where it leads nowhere
+function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32, desc::String)
+    access, options = opening(desired)
+    status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
+    if !ntsuccess(status)
+        errno = get(ERRNOS, doserror(status), Libc.EIO)
+        errno in (Libc.ENOENT, Libc.ENOTDIR) || throw(SystemError("NtCreateFile", errno))
+        return absent(desc, errno)
+    end
+    hdl = LocalFileHandle(fd, access, true)
     try
         stat(hdl)
     finally
@@ -495,10 +517,10 @@ function statclose(hdl::LocalFileHandle)
 end
 
 # Any real access opens the target of a link, like posix `fstatat` without `AT_SYMLINK_NOFOLLOW`, where no access opens the link itself
-Base.stat(base::LocalBase, path::PlatformPath) = statclose(openat(target(base, path)..., FILE_READ_ATTRIBUTES))
-Base.lstat(base::LocalBase, path::PlatformPath) = statclose(openat(target(base, path)..., 0x00000000))
-Base.stat(entry::DirEntry) = statclose(openat(target(entry)..., FILE_READ_ATTRIBUTES))
-Base.lstat(entry::DirEntry) = statclose(openat(target(entry)..., 0x00000000))
+Base.stat(base::LocalBase, path::PlatformPath) = statat(target(base, path)..., FILE_READ_ATTRIBUTES, String(path))
+Base.lstat(base::LocalBase, path::PlatformPath) = statat(target(base, path)..., 0x00000000, String(path))
+Base.stat(entry::DirEntry) = statat(target(entry)..., FILE_READ_ATTRIBUTES, "<DirEntry>")
+Base.lstat(entry::DirEntry) = statat(target(entry)..., 0x00000000, "<DirEntry>")
 
 # Extra methods: filesystem details
 #
@@ -508,14 +530,10 @@ Base.lstat(entry::DirEntry) = statclose(openat(target(entry)..., 0x00000000))
 # (verified), so for handles the answer is name-based and advisory.
 
 function canopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
-    hdl = try
-        openat(root, wname, desired)
-    catch err
-        err isa SystemError && return false
-        rethrow()
-    end
-    close(hdl)
-    true
+    access, options = opening(desired)
+    status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
+    ntsuccess(status) && close(LocalFileHandle(fd, access, true))
+    ntsuccess(status)
 end
 
 for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), (:isexecutable, GENERIC_EXECUTE))

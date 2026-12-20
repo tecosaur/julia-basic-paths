@@ -52,6 +52,9 @@ open(base, path; lock, read)    :: IO
 children(base, path)            :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
 ```
 
+`stat` of a path that leads nowhere is not an error: as in Base, it gives a
+`StatStruct` that is not `ispath`, as [`absent`](@ref) makes.
+
 along with the operations on a handle itself:
 
 ```julia
@@ -129,7 +132,8 @@ hardlink(base, path, tobase, topath)
 A handle taken with `follow = false` refers to a symbolic link itself where
 `path` leads to one, and implements `readlink`.
 
-From these comes `islink`. Without them, `lstat` is `stat`.
+From these comes `islink`. Without them, `lstat` is `stat`. Like `stat`,
+`lstat` of a path that leads nowhere is not an error.
 
 ### Variation between filesystems
 
@@ -172,6 +176,33 @@ end
 const FilesystemBase = Union{AbstractFilesystem, AbstractFileHandle}
 
 """
+    absent(desc::AbstractString, errno::Integer = Libc.ENOENT) -> StatStruct
+
+What `stat` and `lstat` give of the path `desc`, which leads nowhere: a
+`StatStruct` that is not `ispath`. `errno` is `ENOENT`, or `ENOTDIR` where the
+path passes through something that is not a directory.
+"""
+absent(desc::AbstractString, errno::Integer = Libc.ENOENT) =
+    Base.Filesystem.StatStruct(desc, UInt(0), UInt(0), UInt(0), 0, UInt(0), UInt(0), UInt(0), Int64(0), Int64(0), Int64(0), 0.0, 0.0,
+                               if errno == Libc.ENOTDIR Base.UV_ENOTDIR else Base.UV_ENOENT end)
+
+# The `stat` of something that is there, or the error that its absence is
+function present(st::Base.Filesystem.StatStruct)
+    ispath(st) && return st
+    throw(SystemError(string(st.desc), if st.ioerrno == Base.UV_ENOTDIR Libc.ENOTDIR else Libc.ENOENT end))
+end
+
+# What `f` gives, or the `stat` of nothing, for a filesystem that learns as an error that `desc` leads nowhere
+function orabsent(f, desc::AbstractString)
+    try
+        f()
+    catch err
+        err isa SystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
+        absent(desc, err.errnum)
+    end
+end
+
+"""
     filesystem(x::Union{AbstractFilesystem, Path}) -> AbstractFilesystem
 
 The filesystem that `x` is, or lies within.
@@ -200,7 +231,7 @@ Base.close(::AbstractFileHandle) = nothing
 
 for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::AbstractFileHandle) = !iszero(uperm(stat(hdl)) & $bit)
-    @eval Base.$f(base::FilesystemBase, path::AbstractPath) = (st = trystat(stat, base, path); !isnothing(st) && !iszero(uperm(st) & $bit))
+    @eval Base.$f(base::FilesystemBase, path::AbstractPath) = !iszero(uperm(stat(base, path)) & $bit)
 end
 
 Base.close(::AbstractFilesystem) = nothing
@@ -245,8 +276,7 @@ function removetree(base::FilesystemBase, path::P) where {P <: AbstractPath}
 end
 
 function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0o777)
-    st = trystat(stat, base, path)
-    isnothing(st) || return
+    ispath(stat(base, path)) && return
     above = parent(path)
     isnothing(above) || mkpath(base, above; mode)
     try
