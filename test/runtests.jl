@@ -228,11 +228,14 @@ end
     @test joinpath(WindowsPath("C:/a"), WindowsPath("b"), WindowsPath("c")) === WindowsPath("C:/a/b/c")
     @test joinpath(WindowsPath("C:/"), WindowsPath("a"), WindowsPath("b")) === WindowsPath("C:/a/b")
     @test joinpath(P("/a")) === P("/a")
-    local dir = p"/srv"
-    @test joinpath(dir, P("a"), P("b"), P("c")) == p"/srv/a/b/c"
+    @test_throws ArgumentError joinpath(P("a"), WindowsPath("b"))
+    @test_throws ArgumentError joinpath(Paths.FilePath(Paths.MemoryFilesystem(), P("/a")), WindowsPath("b"), WindowsPath("c"))
     several(dir, a, b, c) = joinpath(dir, a, b, c)
-    several(dir, P("a"), P("b"), P("c"))
-    @test (@allocations several(dir, P("a"), P("b"), P("c"))) == 1
+    for (dir, K) in ((p"/srv", Paths.pathtype(p"/srv")), (WindowsPath("C:/srv"), WindowsPath), (P("/srv"), P))
+        a, b, c = K("a"), K("b"), K("c") # made beforehand: making a `WindowsPath` allocates, and is not what is counted
+        @test String(several(dir, a, b, c)) == String(joinpath(joinpath(joinpath(dir, a), b), c))
+        @test (@allocations several(dir, a, b, c)) == 1
+    end
 end
 
 @testset "what a literal is read as" begin

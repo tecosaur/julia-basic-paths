@@ -254,6 +254,8 @@ rewrap(path::GenericPlainPath{P}) where {P} = P(path)
 rewrap(::Nothing) = nothing
 
 Base.joinpath(path::PlainPath) = path
+Base.joinpath(::GenericPlainPath{P}, ::GenericPlainPath{Q}) where {P, Q} =
+    throw(ArgumentError("Cannot join a $P with a $Q. Convert one to the type of the other first."))
 Base.joinpath(a::PlainPath, b::PlainPath, rest::PlainPath...) = joinpath(joinpath(a, b), rest...)
 Base.joinpath(a::P, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} =
     rewrap(joinpath(genericpath(a), genericpath(b), genericpath(c), map(genericpath, rest)...))
