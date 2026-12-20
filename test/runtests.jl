@@ -1130,7 +1130,7 @@ end
         @test read(C("/sym"), String) == "lower more" && read(C("/hard"), String) == "again" && isfile(C("/touched")) && isdir(C("/moved2/made"))
         @test errno(() -> mkdir(C("/dir"))) == errno(() -> symlink(P("x"), C("/sym"))) == Libc.EEXIST
         @test errno(() -> mkdir(C("/absent/dir"))) == errno(() -> write(C("/absent/file"), "x")) == Libc.ENOENT
-        @test errno(() -> rm(C("/"))) == Libc.EBUSY
+        @test errno(() -> rm(C("/"))) == errno(() -> Base.rename(C("/"), C("/elsewhere"))) == errno(() -> Base.rename(C("/moved2"), C("/"))) == Libc.EBUSY
         @test names(C("/")) == ["b.txt", "dir", "hard", "moved2", "new.txt", "renamed.txt", "sym", "touched"]
         @test names(B("/")) == ["a.txt", "b.txt", "clash", "dir"] && read(B("/dir/x"), String) == "lx"
     end

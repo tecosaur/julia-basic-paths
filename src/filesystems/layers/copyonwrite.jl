@@ -115,6 +115,7 @@ function Base.rename(fs::CopyOnWriteFilesystem, path::PlainPath, tofs::CopyOnWri
     fs === tofs || throw(SystemError("rename", Libc.EXDEV))
     _, from, st = locate(fs, path, false)
     to = canonical(fs, topath, false)
+    (isnothing(parent(from)) || isnothing(parent(to))) && throw(SystemError("rename", Libc.EBUSY))
     replace || isnothing(entry(fs, to)) || throw(SystemError(string(topath), Libc.EEXIST))
     isdir(st) && beneath(fs, from) && throw(SystemError("rename", Libc.EXDEV))
     remains = beneath(fs, from)
