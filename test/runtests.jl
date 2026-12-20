@@ -175,6 +175,93 @@ end
     @test String(P("/..")) == String(parse(P, "/a/../..")) == "/"
 end
 
+@testset "joining several paths at once" begin
+    @test joinpath(P("/a"), P("b"), P("c/d")) === P("/a/b/c/d")
+    @test joinpath(P("/"), P("a"), P("b")) === P("/a/b") && joinpath(P("a"), P("b"), P("c"), P("d")) === P("a/b/c/d")
+    @test parent(joinpath(P("/a"), P("b"), P("c"))) === P("/a/b") && basename(joinpath(P("/a"), P("b"), P("c/d"))) == "d"
+    @test joinpath(P("/a/b"), P(".."), P("c")) === P("/a/c") && joinpath(P("/a"), P("b"), P("../c")) === P("/a/c")
+    @test joinpath(P("."), P("a"), P("b")) === P("a/b") && joinpath(P("a"), P("."), P("b")) === P("a/b")
+    @test_throws Paths.AbsolutePathError joinpath(P("/a"), P("b"), P("/c"))
+    @test joinpath(WindowsPath("C:/a"), WindowsPath("b"), WindowsPath("c")) === WindowsPath("C:/a/b/c")
+    @test joinpath(WindowsPath("C:/"), WindowsPath("a"), WindowsPath("b")) === WindowsPath("C:/a/b")
+    @test joinpath(P("/a")) === P("/a")
+    local dir = p"/srv"
+    @test joinpath(dir, P("a"), P("b"), P("c")) == p"/srv/a/b/c"
+    several(dir, a, b, c) = joinpath(dir, a, b, c)
+    several(dir, P("a"), P("b"), P("c"))
+    @test (@allocations several(dir, P("a"), P("b"), P("c"))) == 1
+end
+
+@testset "what a literal is read as" begin
+    expanded(text, flag = "") = macroexpand(@__MODULE__, Expr(:macrocall, Symbol("@p_str"), LineNumberNode(1, :none), text, flag))
+    a, b, dir = "re", "port", p"/srv"
+    @test p"$a$b"posix === P("report") && p"$a-$b.txt"posix === P("re-port.txt") && p"$dir/$a$b" == p"/srv/report"
+    @test p"a/\$b"posix === P("a/\$b") && String(p"a\tb"posix) == "a\\tb" && String(p"cost\$"posix) == "cost\$"
+    @test p"/$a"posix === P("/re") && p"$a/"posix === P("re") && p"$a//$b"posix === P("re/port") && p"/"posix === P("/")
+    @test String(p"~") == homedir() && p"~/$a" == Paths.LocalFilepath(joinpath(homedir(), "re"))
+    @test p"C:\Users\name"win === WindowsPath("C:\\Users\\name") === p"C:/Users/name"win && p"C:\\"win === WindowsPath("C:\\")
+    @test p"\\server\share\file"win === WindowsPath("\\\\server\\share\\file") && p"\Users"win === WindowsPath("\\Users")
+    @test_throws ArgumentError expanded("C:\\..\\up", "win")
+    for (text, flag) in (("", ""), ("~/a", "posix"), ("@/a", "win"), ("~user/a", ""), ("@pkg/a", ""), ("a", "nt"), ("/a/../..", ""))
+        @test_throws ArgumentError expanded(text, flag)
+    end
+    @test_throws Paths.InvalidSegment expanded("a/CON/b", "win")
+    @test_throws Paths.InvalidSegment expanded("a/\0b", "win")
+    @test expanded("/usr/lib") === p"/usr/lib" && expanded("a/b", "posix") === P("a/b")
+    onto(dir, a, b, c) = p"$dir/$a/$b/$c"
+    onto(dir, "x", "y", "z")
+    @test (@inferred onto(dir, "x", "y", "z")) == p"/srv/x/y/z" && (@allocations onto(dir, "x", "y", "z")) == 1
+    named(dir, name) = p"$dir/sub/$name.csv"
+    named(dir, "x")
+    @test (@inferred named(dir, "x")) == p"/srv/sub/x.csv" && (@allocations named(dir, "x")) == 2
+    @test (@inferred ((a, b) -> p"$a/x/$b"posix)("u", "v")) === P("u/x/v")
+    within(dir) = first(Paths.shorthand("@./x", Module(), LineNumberNode(1, Symbol(joinpath(dir, "file.jl")))))
+    @test within(joinpath(first(DEPOT_PATH), "packages", "X")) == Expr(:call, :depot_locate, Paths.PlatformPath(["packages", "X"]))
+    @test within(first(DEPOT_PATH) * "2/packages/X") == Paths.LocalFilepath(first(DEPOT_PATH) * "2/packages/X")
+end
+
+@testset "literals that begin with a filesystem" begin
+    fs, name = Paths.MemoryFilesystem(), "notes"
+    @test p"$fs" === Paths.FilePath(fs, P("/")) && p"$fs/" === p"$fs"
+    @test p"$fs/a/$name.txt" === Paths.FilePath(fs, P("/a/notes.txt"))
+    @test (@inferred ((fs, name) -> p"$fs/a/$name")(fs, name)) isa Paths.MemoryFilepath
+    mkdir(p"$fs/a"); write(p"$fs/a/$name.txt", "kept")
+    @test read(p"$fs/a/notes.txt", String) == "kept" && readdir(p"$fs") == ["a"]
+    @test p"$(Paths.LocalFilesystem())/usr" === p"/usr"
+    @test_throws ArgumentError p"$fs/a"posix
+    @test_throws ArgumentError p"a/$fs"
+    @test_throws Paths.InsufficientParents p"$fs/.."
+end
+
+@testset "literals that begin with a handle" begin
+    mem = Paths.FilePath(Paths.MemoryFilesystem(), P("/"))
+    mkpath(p"$mem/logs/old"); write(p"$mem/logs/today.log", "started"); write(p"$mem/logs/old/first.log", "long ago")
+    logs, name, segs, bad, etc = handle(p"$mem/logs"), "today", ["old", "first.log"], "a/b", P("/etc")
+    @test p"$logs" === logs
+    @test p"$logs/today.log" isa Paths.RelativePath{typeof(logs), P}
+    @test read(p"$logs/today.log", String) == read(p"$logs/$name.log", String) == "started"
+    @test read(p"$logs/$segs", String) == read(p"$logs/old/first.log", String) == "long ago"
+    @test read(p"$logs/old/../today.log", String) == "started"
+    old = p"$logs/old"
+    @test read(p"$old/first.log", String) == read(joinpath(old, P("first.log")), String) == "long ago"
+    @test read(joinpath(logs, P("old"), P("first.log")), String) == "long ago"
+    @test isdir(p"$logs/old") && !ispath(p"$logs/missing")
+    write(p"$logs/new.log", "added")
+    @test read(p"$mem/logs/new.log", String) == "added"
+    @test_throws Paths.InvalidSegment p"$logs/$bad"
+    @test_throws ArgumentError p"$logs/$etc"
+    @test_throws ArgumentError p"$logs/x"posix
+    @test_throws ArgumentError p"pre$logs/x"
+    @test_throws ArgumentError p"$mem/$logs"
+    mktempdir() do dir
+        write(joinpath(dir, "note"), "local")
+        here = handle(Paths.LocalFilepath(dir))
+        @test p"$here/note" isa Paths.RelativePath{Paths.LocalFileHandle, Paths.PlatformPath}
+        @test read(p"$here/note", String) == "local" && filesize(p"$here/note") == 5
+        close(here)
+    end
+end
+
 @testset "literal interpolation" begin
     dir, name, segs, bad, num = p"/srv/data", "report", ["a", "b"], "a/b", 1
     @test String(p"$dir/$name") == native("/srv/data/report")

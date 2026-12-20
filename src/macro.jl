@@ -17,14 +17,18 @@ During construction, the part will be normalised such that:
 - The path does not end with a separator.
 
 Similarly to strings in Julia, `\$` can be used to interpolate *path components*.
-A path component can be an `AbstractString` that forms a single path segment, an
+A path component can be an `AbstractString` that forms a single path segment
+(alone, or together with the text and strings beside it), an
 `AbstractVector{<:AbstractString}` of path segments, or another path. Literal
 `\$` characters can be escaped with `\\\$`.
 
 When the literal starts with an interpolated path, the result is a path of that
 kind: `p"\$dir/file"` lies within the same filesystem as `dir`, whichever that
-is. A path interpolated later must be one that can be joined onto what precedes
-it, and with a flag every interpolated path must be of the flagged kind.
+is. It may also start with a filesystem, and is then a path from its root, or
+with a handle to a directory, and is then a [`RelativePath`](@ref) resolved
+from that directory. A path interpolated later must be one that can be joined
+onto what precedes it, and with a flag every interpolated path must be of the
+flagged kind.
 
 # Examples
 
@@ -52,128 +56,106 @@ p\"tiny/dancer\"
 end)
 ```
 """
-macro p_str(raw_path::String, flags...)
-    pathkind = if isempty(flags)
-        LocalFilepath
-    elseif first(flags) == "posix"
+macro p_str(text::String, flag::String = "")
+    Q = if isempty(flag)
+        PlatformPath
+    elseif flag == "posix"
         PosixPath
-    elseif first(flags) == "win"
+    elseif flag == "win"
         WindowsPath
     else
-        throw(ArgumentError("Invalid path kind: $(first(flags)), should be 'posix' or 'win'"))
+        throw(ArgumentError("Invalid path kind: $flag, should be 'posix' or 'win'"))
     end
-    components = Any[]
-    path = unescape_string(Base.escape_raw_string(raw_path), '$')
-    withindepot = false
-    lastidx = idx = 1
-    if startswith(path, "~/") || path == "~"
-        push!(components, :(parse(LocalFilepath, homedir())))
-        lastidx = idx = 1 + ncodeunits("~/")
-    elseif startswith(path, "~")
-        tuser = first(eachsplit(path, '~'))
-        throw(ArgumentError("~user tilde expansion not implemented. This path can expressed verbatim as \$'~'$(tuser[2:end])."))
-    elseif startswith(path, "@/")
-        dir = pkgdir(__module__)
-        isnothing(dir) && throw(ArgumentError("Directory of the current module could not be determined."))
-        deprel, withindepot = depot_remove(dir)
-        push!(components, parse(LocalFilepath, deprel))
-        lastidx = idx = 1 + ncodeunits("@/")
-    elseif startswith(path, "@./")
-        dir = Base.var"@__DIR__"(__source__, __module__)
-        isnothing(dir) && throw(ArgumentError("Directory of the current file could not be determined."))
-        deprel, withindepot = depot_remove(dir)
-        push!(components, parse(LocalFilepath, deprel))
-        lastidx = idx = 1 + ncodeunits("@./")
-    elseif startswith(path, "@")
-        atname = first(eachsplit(path, '@'))
-        throw(ArgumentError("$atname shorthand not supported. This path component can be expressed verbatim as \$'@'$(atname[2:end])."))
-    end
-    escaped = false
-    # The first component is the base that the rest (pure paths of its kind, `P`) are joined onto
-    interpolated(val, site) = if !isempty(components)
-        :(component(P, $(esc(val)), $site))
-    elseif isempty(flags)
-        :(leading($pathkind, $(esc(val)), $site))
+    isempty(text) && throw(ArgumentError("A path literal cannot be empty. The current directory is p\".\"."))
+    place, rest = shorthand(text, __module__, __source__)
+    isnothing(place) || isempty(flag) ||
+        throw(ArgumentError("The path literal p\"$text\"$flag begins with a place in the local filesystem, but its flag makes it a pure path. Remove one or the other."))
+    parts = pieces(rest)
+    base = if !isnothing(place)
+        place
+    elseif first(parts) isa String
+        local path = parseliteral(Q, popfirst!(parts))
+        if isempty(flag) LocalFilepath(path) else path end
+    elseif isempty(flag)
+        :(leading($(interpolation(popfirst!(parts))...)))
     else
-        :(pure($pathkind, $(esc(val)), $site))
+        :(pure($Q, $(interpolation(popfirst!(parts))...)))
     end
-    purekind = if isempty(flags) PlatformPath else pathkind end
-    literal(text::AbstractString) = if !isempty(components)
-        :(literalcomponent(P, $(parse(purekind, text)), $(String(text))))
-    elseif isempty(flags)
-        LocalFilepath(parseliteral(purekind, text))
-    else
-        parseliteral(purekind, text)
-    end
-    while idx < ncodeunits(path)
-        if escaped
-            escaped = false
-            idx += 1
-        elseif path[idx] == '\\'
-            escaped = true
-            idx += 1
-        elseif path[idx] == '$'
-            prefix, suffix = "", ""
-            if lastidx < idx
-                pidx = if path[prevind(path, idx)] != '/'
-                    segstart = something(findprev(==('/'), path, idx), 0)
-                    prefix = path[segstart+1:prevind(path, idx)]
-                    segstart
-                else idx end
-                if lastidx < pidx
-                    push!(components, literal(path[lastidx:prevind(path, pidx)]))
-                end
-            end
-            idx += ncodeunits('$')
-            expr, idx = Meta.parseatom(path, idx; filename=string(__source__.file))
-            if idx <= ncodeunits(path) && path[idx] != '/'
-                sesc = false
-                sidx = idx
-                while sidx <= ncodeunits(path)
-                    if path[sidx] == '/'
-                        break
-                    elseif sesc
-                        sesc = false
-                    elseif path[sidx] == '\\'
-                        sesc = true
-                    elseif path[sidx] == '$'
-                        break
-                    end
-                    sidx = nextind(path, sidx)
-                end
-                suffix = path[idx:prevind(path, sidx)]
-                idx = sidx
-            end
-            isdelimited = idx > ncodeunits(path) || path[idx] == '/'
-            push!(components, interpolated(expr, (; name = string(expr), prefix, suffix, isdelimited)))
-            if idx < ncodeunits(path) && path[idx] == '/'
-                idx += 1
-            end
-            lastidx = idx
-        else
-            idx = nextind(path, idx)
-        end
-    end
-    if lastidx > 1 && lastidx == lastindex(path) && path[lastidx] == '/'
-    elseif lastidx <= lastindex(path)
-        push!(components, literal(path[lastidx:end]))
-    end
-    pathexpr = if length(components) == 1
-        first(components)
-    else
-        :(let base = $(first(components))
-              P = puretype(genericpath(base))
-              joinpath(base, $(components[2:end]...))
-          end)
-    end
-    if withindepot
-        :(depot_locate($pathexpr))
-    else
-        pathexpr
-    end
+    after = [piece(Q, part) for part in parts if part isa Vector || any(!=('/'), part)]
+    isempty(after) && return base
+    :(let start = $base
+          P = pathtype(start)
+          joinpath(start, $(after...))
+      end)
 end
 
-# Literal components
+# Reading the literal
+
+# The place that a literal begins with a shorthand for, as an expression, and the text after it
+function shorthand(text::String, mod::Module, source::LineNumberNode)
+    name = first(eachsplit(text, '/'))
+    startswith(name, ('~', '@')) || return nothing, text
+    rest = chopprefix(text, name)
+    name == "~" && return :(parse(LocalFilepath, homedir())), rest
+    dir = if name == "@"
+        pkgdir(mod)
+    elseif name == "@."
+        Base.var"@__DIR__"(source, mod)
+    else
+        throw(ArgumentError("The path literal p\"$text\" begins with `$name`, which is not one of the shorthands `~`, `@` and `@.`. For a segment of that name, interpolate it: p\"\$(\"$name\")/...\"."))
+    end
+    isnothing(dir) && throw(ArgumentError("The path literal p\"$text\" begins with the directory of $(if name == "@" "the package of $mod" else "the current file" end), which could not be determined."))
+    path = PlatformPath(dir)
+    for depot in map(PlatformPath, DEPOT_PATH)
+        startswith(path, depot) && path != depot && return :(depot_locate($(PlatformPath(collect(path)[length(depot)+1:end])))), rest
+    end
+    LocalFilepath(path), rest
+end
+
+"""
+    pieces(text::AbstractString) -> Vector{Union{String, Vector{Any}}}
+
+The literal `text` as what is written out between interpolations (separators
+and all) and, for each segment with an interpolation in it, the text and
+expressions that make it up.
+"""
+function pieces(text::AbstractString)
+    read = Meta.parse(string("\"\"\"", replace(text, r"\\(?!\$)" => "\\\\"), "\"\"\"")) # as a string is read, but for its backslashes
+    found, run, atoms = Union{String, Vector{Any}}[], "", Any[]
+    for token in if read isa Expr read.args else Any[read] end
+        if !(token isa String)
+            if isempty(atoms) # the segment begins after the last separator before it
+                cut = something(findlast('/', run), 0)
+                cut > 0 && push!(found, run[1:cut])
+                cut < ncodeunits(run) && push!(atoms, run[cut+1:end])
+                run = ""
+            end
+            push!(atoms, token)
+        elseif isempty(atoms)
+            run = token
+        else # and ends at the first separator after it
+            cut = something(findfirst('/', token), ncodeunits(token) + 1)
+            cut > 1 && push!(atoms, token[1:prevind(token, cut)])
+            cut > ncodeunits(token) && continue
+            push!(found, atoms)
+            run, atoms = token[cut:end], Any[]
+        end
+    end
+    isempty(atoms) || push!(found, atoms)
+    isempty(run) || push!(found, run)
+    found
+end
+
+# The value of an interpolated segment, as an expression, and what it was written as
+function interpolation(atoms::Vector{Any})
+    length(atoms) == 1 && return esc(only(atoms)), string(only(atoms))
+    written = join(map(atom -> if atom isa String atom else string('$', atom) end, atoms))
+    :(segmenttext($written, $(map(atom -> if atom isa String atom else esc(atom) end, atoms)...))), written
+end
+
+# A piece after the first, as an expression for the path it joins as onto one whose pure type is `P` where it is made
+piece(::Type{Q}, text::String) where {Q} = :(literalcomponent(P, $(parse(Q, strip(text, '/'))), $(String(strip(text, '/')))))
+piece(::Type, atoms::Vector{Any}) = :(component(P, $(interpolation(atoms)...)))
 
 """
     parseliteral(P::Type{<:PlainPath}, text::AbstractString) -> P
@@ -186,88 +168,80 @@ Unlike `parse`, for which a root is its own parent, going above the root is an
 function parseliteral(::Type{P}, text::AbstractString) where {P}
     prefix = rootprefix(P, text)
     isempty(prefix) && return parse(P, text)
-    rest = parse(P, lstrip(==('/'), chopprefix(text, prefix)))
+    rest = parse(P, lstrip(in(('/', separator(P))), chopprefix(text, prefix)))
     first(rest) == pseudoparent(P) &&
         throw(ArgumentError("The path literal p\"$text\" goes above its root with `$(pseudoparent(P))`. Remove the surplus `$(pseudoparent(P))` segments; a root has no parent."))
     joinpath(parse(P, prefix), rest)
 end
 
-puretype(::GenericPlainPath{P}) where {P} = P
+# Making the path
 
+# Text is read as the kind of path it most likely joins, and read again where it joins another
 literalcomponent(::Type{P}, parsed::P, ::String) where {P} = parsed
 literalcomponent(::Type{P}, _, text::String) where {P} = parse(P, text)
 
-# Interpolated components
-
 """
-    component(P::Type{<:PlainPath}, value, site) -> PlainPath
+    component(P::Type{<:PlainPath}, value, name::String) -> PlainPath
 
-Interpret `value`, interpolated into a path literal at `site`, as a path that
+Interpret `value`, interpolated into a path literal as `\$name`, as a path that
 can be joined onto a path whose pure type is `P`.
-
-`site` describes where the interpolation sits: the `name` of the interpolated
-expression, the literal `prefix` and `suffix` text sharing its segment, and
-whether it `isdelimited` from the next component by a separator.
 """
-component(::Type{P}, segment::Union{AbstractString, AbstractChar}, (; prefix, suffix)) where {P} =
-    P(validate_path(P, string(prefix, segment, suffix), false))
+component(::Type{P}, text::Union{AbstractString, AbstractChar}, ::String) where {P} =
+    rewrap(GenericPlainPath{P}(validate_path(P, string(text), false), 0, 0))
+component(::Type{P}, texts::AbstractVector{<:AbstractString}, ::String) where {P} = P(map(text -> validate_path(P, text, false), texts))
 
-function component(::Type{P}, segments::AbstractVector{<:AbstractString}, site) where {P}
-    checkstandalone(segments, site)
-    P([validate_path(P, segment, false) for segment in segments])
-end
-
-function component(::Type{P}, path::PlainPath, site) where {P}
-    puretype(genericpath(path)) === P ||
-        throw(ArgumentError("Cannot interpolate `\$$(site.name)`, a $(typeof(path)), into a path of $(P)s. Convert it to a $P, or interpolate its segments as strings."))
-    checkstandalone(path, site)
+function component(::Type{P}, path::PlainPath, name::String) where {P}
+    pathtype(path) === P ||
+        throw(ArgumentError("Cannot interpolate `\$$name`, a $(typeof(path)), into a path of $(P)s. Convert it to a $P, or interpolate its segments as strings."))
     path
 end
 
-component(::Type, value, site) =
-    throw(ArgumentError("Cannot interpolate `\$$(site.name)` into a path: $(repr(value)) is a $(typeof(value)). Interpolate a string (as one segment), a vector of strings (as segments), or a path."))
+component(::Type, value::Union{AbstractFilesystem, AbstractFileHandle, RelativePath}, name::String) =
+    throw(ArgumentError("Cannot interpolate `\$$name`, a $(typeof(value)), here. It can only begin a path literal that has no flag, the rest of which is resolved from it: p\"\$$name/...\"."))
+component(::Type, value, name::String) =
+    throw(ArgumentError("Cannot interpolate `\$$name` into a path: $(repr(value)) is a $(typeof(value)). Interpolate a string (as one segment), a vector of strings (as segments), or a path."))
 
 """
-    leading(K::Type{<:PlainPath}, value, site) -> PlainPath
+    leading(value, name::String)
 
-Interpret `value`, interpolated at the start of a path literal, as the path the
-rest of the literal is joined onto: `value` itself when it is a path, of
-whichever kind, and otherwise a `K`.
+Interpret `value`, interpolated at the start of a path literal as `\$name`, as
+what the rest of the literal is joined onto: `value` itself when it is a path of
+whichever kind, a handle or a path relative to one, the root of `value` when it
+is a filesystem, and otherwise a `LocalFilepath`.
 """
-leading(::Type, path::PlainPath, site) = (checkstandalone(path, site); path)
-leading(::Type{K}, value, site) where {K} = component(K, value, site)
+leading(base::Union{PlainPath, AbstractFileHandle, RelativePath}, ::String) = base
+leading(fs::AbstractFilesystem, ::String) = FilePath(fs, parse(pathtype(fs), "/"))
+leading(value, name::String) = LocalFilepath(component(PlatformPath, value, name))
 
 """
-    pure(K::Type{<:PlainPath}, value, site) -> K
+    pure(K::Type{<:PlainPath}, value, name::String) -> K
 
 Interpret `value`, interpolated at the start of a path literal with a flag, as
 the pure path of the kind `K` that the flag says the literal is.
 """
-pure(::Type{K}, path::FilePath, site) where {K} =
-    throw(ArgumentError("Cannot begin a path literal that its flag makes a pure $K with `\$$(site.name)`, a path within a filesystem. Interpolate its pure path (`convert($K, $(site.name))`), or leave off the flag."))
-pure(::Type{K}, value, site) where {K} = component(K, value, site)
+pure(::Type{K}, path::FilePath, name::String) where {K} =
+    throw(ArgumentError("Cannot begin a path literal that its flag makes a pure $K with `\$$name`, a path within a filesystem. Interpolate its pure path (`convert($K, $name)`), or leave off the flag."))
+pure(::Type{K}, value, name::String) where {K} = component(K, value, name)
 
-function checkstandalone(value, (; name, prefix, suffix, isdelimited))
-    isdelimited ||
-        throw(ArgumentError("`\$$name` is a $(typeof(value)), and must be separated from the component that follows it with a `/`."))
-    isempty(prefix) && isempty(suffix) ||
-        throw(ArgumentError("`\$$name` is a $(typeof(value)), and cannot share a segment with the text $(repr(prefix * suffix)). Only a string can be combined with text; separate them with a `/`."))
+# The text of the one segment that `parts` make between them, `written` so in a path literal
+function segmenttext(written::String, parts::Vararg{Any, N}) where {N}
+    all(part -> part isa Union{AbstractString, AbstractChar}, parts) ||
+        throw(ArgumentError("The segment `$written` of a path literal is made of $(join(map(typeof, parts), ", ", " and ")). Only strings can share a segment: separate a path or a vector of segments from what is beside it with a `/`."))
+    string(parts...)
 end
 
-function depot_remove(path::String)
+# The directory that lies `within` whichever depot has it
+function depot_locate(within::PlatformPath)
     for depot in DEPOT_PATH
-        if startswith(path, depot)
-            nodep = chopprefix(chopprefix(path, depot), string(separator(LocalFilepath)))
-            return String(nodep), true
-        end
+        path = joinpath(parse(LocalFilepath, depot), within)
+        ispath(path) && return path
     end
-    path, false
+    throw(ArgumentError("The directory $within, which a path literal was written within, is in none of the depots of `DEPOT_PATH`."))
 end
 
-function depot_locate(subpath::LocalFilepath)
-    for depot in DEPOT_PATH
-        dpath = joinpath(parse(LocalFilepath, depot), subpath)
-        ispath(dpath) && return dpath
-    end
-    throw(error("Failed to relocate [depot]/$(String(subpath)) to any of DEPOT_PATH."))
+# What literals most often come to is compiled with the package: a base with up to four pieces joined onto it
+for base in (LocalFilepath, PlatformPath), count in 1:4
+    precompile(joinpath, (base, ntuple(Returns(PlatformPath), count)...))
 end
+precompile(component, (Type{PlatformPath}, String, String))
+precompile(leading, (LocalFilepath, String))

@@ -6,7 +6,7 @@ export @p_str, Path, PosixPath, WindowsPath, handle, AbstractFileHandle, mapredu
 
 public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, FilePath, RelativePath, PathHandle
 
-public filesystem, children, copyfile, utime # the interface functions that are not from `Base`
+public filesystem, pathtype, children, copyfile, utime # the interface functions that are not from `Base`
 
 public ReadOnlyFilesystem, JailedFilesystem, MergedFilesystem, CopyOnWriteFilesystem, OverlayFilesystem, FilteredFilesystem,
     CachedFilesystem

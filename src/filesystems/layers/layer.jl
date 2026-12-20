@@ -25,6 +25,8 @@ end
 """
 abstract type LayerFilesystem{F, H <: LayerHandle} <: AbstractFilesystem{H} end
 
+pathtype(::Type{<:LayerFilesystem{F}}) where {F} = pathtype(F)
+
 struct LayerEntry{L, H <: AbstractFileHandle, E <: AbstractResolvable{H}} <: AbstractResolvable{LayerHandle{L, H}}
     layer::L
     entry::E

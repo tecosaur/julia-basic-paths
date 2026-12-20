@@ -34,7 +34,7 @@ abstract type AbstractPath{S, H <: AbstractHandle} <: AbstractResolvable{H} end
     RelativePath(parent::AbstractHandle, path::AbstractPath)
 
 The pure, relative `path` located beneath the directory that `parent` is a
-handle to.
+handle to. A path literal that begins with a handle is one: `p"\$parent/path"`.
 
 An absolute `path` is an `ArgumentError`, as resolving it would ignore `parent`.
 Resolution is not otherwise confined to `parent`: a `path` may lead out of it

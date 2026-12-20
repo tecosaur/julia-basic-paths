@@ -180,7 +180,18 @@ Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, 
     GenericPlainPath{P}(cdata, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
 end
 
+# Several at once, with one allocation unless one of them is a pseudo-segment or begins with one
+function Base.joinpath(a::GenericPlainPath{P}, b::GenericPlainPath{P}, c::GenericPlainPath{P}, rest::Vararg{GenericPlainPath{P}, N}) where {P, N}
+    parts, alen = (b, c, rest...), ncodeunits(a.data)
+    (a.data == pseudoself(P) || any(part -> isabsolute(part) || ispseudopath(part), parts)) && return foldl(joinpath, parts; init = a)
+    head = SubString(a.data, 1, alen - (codeunit(a.data, alen) == separatorbyte(P))) # a root may itself end with a separator
+    data = concat(head, separatorbyte(P), map(part -> part.data, parts)...)
+    lastsep = ncodeunits(data) - ncodeunits(last(parts).data) + last(parts).lastsep
+    GenericPlainPath{P}(data, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
+end
+
 const PathText = Union{String, SubString{String}}
+
 
 function concat(a::PathText, b::PathText)
     out = Base._string_n(ncodeunits(a) + ncodeunits(b))
@@ -189,13 +200,18 @@ function concat(a::PathText, b::PathText)
     out
 end
 
-function concat(a::PathText, sep::UInt8, b::PathText)
-    out = Base._string_n(ncodeunits(a) + 1 + ncodeunits(b))
-    Base.__unsafe_string!(out, a, 1)
-    GC.@preserve out unsafe_store!(pointer(out, ncodeunits(a) + 1), sep)
-    Base.__unsafe_string!(out, b, ncodeunits(a) + 2)
+# `head`, and then each of `parts` after a separator
+function concat(head::PathText, sep::UInt8, parts::Vararg{PathText, N}) where {N}
+    out, at = Base._string_n(ncodeunits(head) + sum(part -> ncodeunits(part) + 1, parts)), ncodeunits(head)
+    Base.__unsafe_string!(out, head, 1)
+    for part in parts
+        GC.@preserve out unsafe_store!(pointer(out, at + 1), sep)
+        Base.__unsafe_string!(out, part, at + 2)
+        at += ncodeunits(part) + 1
+    end
     out
 end
+
 
 separator(::Type{GenericPlainPath{P}}) where {P <: PlainPath} = separator(P)
 
@@ -231,8 +247,14 @@ Base.iterate(path::PlainPath) = iterate(genericpath(path))
 Base.iterate(path::PlainPath, i::Int) = iterate(genericpath(path), i)
 Base.String(path::PlainPath) = String(genericpath(path))
 
+pathtype(::GenericPlainPath{P}) where {P} = P
+pathtype(path::PlainPath{Unhandleable}) = typeof(path)
+
 rewrap(path::GenericPlainPath{P}) where {P} = P(path)
 rewrap(::Nothing) = nothing
 
+Base.joinpath(path::PlainPath) = path
 Base.joinpath(a::PlainPath, b::PlainPath, rest::PlainPath...) = joinpath(joinpath(a, b), rest...)
+Base.joinpath(a::P, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} =
+    rewrap(joinpath(genericpath(a), genericpath(b), genericpath(c), map(genericpath, rest)...))
 Base.joinpath(a::PlainPath, b::PlainPath) = rewrap(joinpath(genericpath(a), genericpath(b)))

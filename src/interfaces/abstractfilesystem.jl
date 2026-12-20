@@ -22,6 +22,18 @@ a path type of its own.
 abstract type AbstractFilesystem{H} end # `H` cannot be bounded: a `typegroup` has not resolved it yet (`FilePath` checks it)
 
 """
+    pathtype(::Type{<:AbstractFilesystem}) -> Type{<:AbstractPath}
+    pathtype(x)
+
+The type of pure path that names what is within a filesystem: `PosixPath`,
+unless the filesystem says otherwise by a method for its type. A filesystem, a
+handle of one and anything that resolves to such a handle answer by it, and a
+path answers with the type of the pure path it holds.
+"""
+pathtype(::Type{<:AbstractFilesystem}) = PosixPath
+pathtype(fs::AbstractFilesystem) = pathtype(typeof(fs))
+
+"""
     AbstractFileHandle{F<:AbstractFilesystem} <: AbstractHandle
 
 Abstract type for file handles associated with a specific filesystem.
@@ -148,6 +160,9 @@ removed for as long as it is held; a [`PathHandle`](@ref) refers to whatever is
 at its path when it is used.
 """
 abstract type AbstractFileHandle{F, H} <: AbstractHandle{H} end # `F` cannot be bounded: a filesystem may name a handle of itself
+
+pathtype(::Type{<:AbstractFileHandle{F}}) where {F} = pathtype(F)
+pathtype(::AbstractResolvable{H}) where {H <: AbstractFileHandle} = pathtype(H)
 
 # API generics
 

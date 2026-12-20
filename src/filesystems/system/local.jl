@@ -38,6 +38,8 @@ else
     PosixPath
 end
 
+pathtype(::Type{LocalFilesystem}) = PlatformPath
+
 """
     LocalFilepath (alias for FilePath{LocalFilesystem, $PlatformPath, LocalFileHandle})
 

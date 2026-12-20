@@ -28,6 +28,8 @@ struct FilePath{F <: AbstractFilesystem, P <: PlainPath{Unhandleable}, H <: Abst
 end
 
 filesystem(path::FilePath) = path.fs
+pathtype(::FilePath{<:Any, P}) where {P} = P
+pathtype(::RelativePath{<:Any, P}) where {P} = P
 genericpath(path::FilePath) = genericpath(path.path)
 
 separator(::Type{<:FilePath{<:Any, P}}) where {P} = separator(P)
@@ -52,12 +54,18 @@ function Base.parent(path::FilePath)
 end
 
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
+Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
 function Base.joinpath(a::FilePath, b::FilePath)
     a.fs === b.fs ||
         throw(ArgumentError("Cannot join $a with $b, a path of a different filesystem. Join with its pure path (`convert($(typeof(b.path)), path)`) instead, if it should be reinterpreted within the first filesystem."))
     FilePath(a.fs, joinpath(a.path, b.path))
 end
+
+# A path joined onto a handle is resolved from it
+Base.joinpath(dir::AbstractFileHandle, path::PlainPath{Unhandleable}, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} =
+    RelativePath(dir, joinpath(path, rest...))
+Base.joinpath(path::RelativePath, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} = joinpath(path.parent, path.path, rest...)
 
 Base.joinpath(a::PlainPath, b::FilePath) =
     throw(ArgumentError("Cannot join $b, a path within a filesystem, onto the pure path $a. Join its pure path (`convert($(typeof(b.path)), path)`) instead."))
@@ -200,6 +208,8 @@ struct PathHandle{F, P <: PlainPath{Unhandleable}} <: AbstractFileHandle{F, Path
 end
 
 PathHandle(fs, path) = PathHandle(fs, path, true)
+
+pathtype(::Type{<:AbstractFilesystem{PathHandle{F, P}}}) where {F, P} = P
 
 filesystem(hdl::PathHandle) = hdl.fs
 
