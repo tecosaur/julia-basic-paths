@@ -1,0 +1,12 @@
+[package]
+name = "fuser-memfs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fuser = { version = "0.22", default-features = false }
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
