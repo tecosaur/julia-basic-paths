@@ -1493,3 +1493,5 @@ Sys.iswindows() && @testset "windows mutation, metadata and links" begin
 end
 
 Sys.iswindows() || include("local.jl")
+
+Sys.islinux() && include("fuse.jl")

@@ -39,4 +39,6 @@ include("filesystems/ext/counting.jl")
 
 include("macro.jl")
 
+@static Sys.islinux() && include("filesystems/ext/fuse.jl")
+
 end
