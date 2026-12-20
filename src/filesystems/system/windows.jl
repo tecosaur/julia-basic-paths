@@ -176,7 +176,7 @@ Attribute-only handles (no access) are opened on the reparse point itself
 (like posix `O_NOFOLLOW`) and without synchronous IO. IO-capable handles are
 opened synchronously and follow symlinks, so that they can back CRT IO.
 """
-handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false) =
+handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false, follow::Bool = true) = # FIXME: `follow` is not honoured: a handle with no access never follows, and one with access always does
     openat(target(base, path)..., access(read, write))
 
 function Base.close(hdl::LocalFileHandle)
@@ -293,7 +293,7 @@ end
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     checkopen(hdl)
-    opts = Base.open_flags(; kwargs...)
+    opts = openoptions(; kwargs...)
     access = desiredaccess(opts)
     io = if hdl.flags == access && createdisposition(opts) == FILE_OPEN
         crtio(duphandle(hdl.fd), opts.append) # shares the handle's file position, as when posix reuses the fd
@@ -304,9 +304,9 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     io
 end
 
-function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, name::AbstractString; lock::Bool = true, kwargs...)
-    opts = Base.open_flags(; kwargs...)
-    io = crtio(ntopen(root, transcode(UInt16, name), desiredaccess(opts), createdisposition(opts),
+function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, name::AbstractString; lock::Bool = true, exclusive::Bool = false, kwargs...)
+    opts = openoptions(; kwargs...)
+    io = crtio(ntopen(root, transcode(UInt16, name), desiredaccess(opts), if exclusive FILE_CREATE else createdisposition(opts) end,
                       FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT),
                opts.append)
     io._dolock = lock
@@ -490,4 +490,138 @@ for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), 
     @eval Base.$f(base::LocalBase, path::PlatformPath) = canopen(target(base, path)..., $desired)
     @eval Base.$f(entry::DirEntry) = canopen(target(entry)..., $desired)
     @eval Base.$f(hdl::LocalFileHandle) = $f(LocalFilesystem(), PlatformPath(finalpath(hdl)))
+end
+
+# Mutation
+#
+# FIXME: Written from the documentation of each call, and never run.
+
+const DELETE = 0x00010000
+const FILE_WRITE_ATTRIBUTES = 0x00000100
+const FILE_DELETE_ON_CLOSE = 0x00001000
+const FILE_ATTRIBUTE_NORMAL = 0x00000080
+
+# Members of `FILE_INFORMATION_CLASS`
+const FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_LINK_INFORMATION = 4, 10, 11
+
+# Open what `path` names from `base`, itself and not what a link there leads to, for `f` to use
+function opened(f::F, base::LocalBase, path::PlatformPath, desired::UInt32, disposition::UInt32 = FILE_OPEN, options::UInt32 = UInt32(0)) where {F}
+    fd = ntopen(target(base, path)..., desired | SYNCHRONIZE, disposition,
+                options | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT)
+    try
+        f(fd)
+    finally
+        iszero(@ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint) && Base.windowserror("CloseHandle")
+    end
+end
+
+function setinformation(fd::WindowsRawSocket, class::Integer, info::Vector{UInt8})
+    iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
+    status = @ccall "ntdll".NtSetInformationFile(fd::WindowsRawSocket, iosb::Ptr{IO_STATUS_BLOCK}, info::Ptr{UInt8},
+                                                length(info)::UInt32, class::Cint)::Cint
+    ntsuccess(status) || Base.windowserror("NtSetInformationFile", doserror(status))
+    nothing
+end
+
+Base.mkdir(base::LocalBase, path::PlatformPath; mode::Integer = 0o777) =
+    opened(Returns(nothing), base, path, FILE_LIST_DIRECTORY, FILE_CREATE, FILE_DIRECTORY_FILE)
+
+function Base.rm(base::LocalBase, path::PlatformPath; recursive::Bool = false)
+    recursive && return removetree(base, path)
+    opened(Returns(nothing), base, path, DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE)
+end
+
+function Base.touch(base::LocalBase, path::PlatformPath)
+    close(open(base, path; write = true, create = true, truncate = false))
+    utime(base, path, time(), time())
+end
+
+# `FILE_RENAME_INFORMATION` and `FILE_LINK_INFORMATION`: whether to replace, the directory to resolve from, and the name
+function destination(tobase::LocalBase, topath::PlatformPath, replace::Bool)
+    root, wname = target(tobase, topath)
+    info = zeros(UInt8, 20 + 2 * length(wname))
+    info[1] = replace
+    GC.@preserve info wname begin
+        unsafe_store!(Ptr{UInt}(pointer(info, 9)), if root isa WindowsRawSocket reinterpret(UInt, root) else UInt(root) end)
+        unsafe_store!(Ptr{UInt32}(pointer(info, 17)), 2 * length(wname))
+        unsafe_copyto!(Ptr{UInt16}(pointer(info, 21)), pointer(wname), length(wname))
+    end
+    info
+end
+
+Base.rename(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath; replace::Bool = true) =
+    opened(fd -> setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace)), base, path, DELETE)
+
+# Metadata
+
+# `FILE_BASIC_INFORMATION`: four times and the attributes, of which a zero leaves what is there
+function setbasic(fd::WindowsRawSocket, atime::Real, mtime::Real, attributes::Integer)
+    stamp(time) = if iszero(time) Int64(0) else round(Int64, time * 1e7) + FILETIME_EPOCH_OFFSET end
+    setinformation(fd, FILE_BASIC_INFORMATION, collect(reinterpret(UInt8, Int64[0, stamp(atime), stamp(mtime), 0, attributes])))
+end
+
+# All there is of a mode is whether the file may be written to
+function setwritable(fd::WindowsRawSocket, mode::Integer)
+    current = fileinformation(LocalFileHandle(fd, UInt32(0), true))[1]
+    wanted = if iszero(mode & 0o200) current | FILE_ATTRIBUTE_READONLY else current & ~FILE_ATTRIBUTE_READONLY end
+    setbasic(fd, 0, 0, if iszero(wanted) FILE_ATTRIBUTE_NORMAL else wanted end)
+end
+
+function reopened(f::F, hdl::LocalFileHandle, desired::UInt32) where {F}
+    other = reopen(hdl, desired)
+    try
+        f(other.fd)
+    finally
+        other === hdl || close(other)
+    end
+end
+
+const ATTRIBUTE_ACCESS = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
+
+Base.chmod(base::LocalBase, path::PlatformPath, mode::Integer) = opened(fd -> setwritable(fd, mode), base, path, ATTRIBUTE_ACCESS)
+Base.chmod(hdl::LocalFileHandle, mode::Integer) = reopened(fd -> setwritable(fd, mode), hdl, ATTRIBUTE_ACCESS)
+utime(base::LocalBase, path::PlatformPath, atime::Real, mtime::Real) = opened(fd -> setbasic(fd, atime, mtime, 0), base, path, ATTRIBUTE_ACCESS)
+utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = reopened(fd -> setbasic(fd, atime, mtime, 0), hdl, ATTRIBUTE_ACCESS)
+
+# Links
+
+const FSCTL_GET_REPARSE_POINT = 0x000900A8
+const IO_REPARSE_TAG_SYMLINK = 0xA000000C
+const SYMBOLIC_LINK_FLAG_DIRECTORY, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x1, 0x2
+
+# What Win32 calls that take only paths are given
+fullpath(::LocalFilesystem, path::PlatformPath) = String(path)
+fullpath(hdl::LocalFileHandle, path::PlatformPath) = string(finalpath(hdl), '\\', String(path))
+
+# `REPARSE_DATA_BUFFER`, in which a symbolic link has flags before its names and a junction has not
+function reparsetarget(fd::WindowsRawSocket)
+    data, returned = zeros(UInt8, 16384), Ref{UInt32}(0)
+    ok = @ccall "kernel32".DeviceIoControl(fd::WindowsRawSocket, FSCTL_GET_REPARSE_POINT::UInt32, C_NULL::Ptr{Cvoid}, 0::UInt32,
+                                           data::Ptr{UInt8}, length(data)::UInt32, returned::Ptr{UInt32}, C_NULL::Ptr{Cvoid})::Cint
+    iszero(ok) && Base.windowserror("DeviceIoControl")
+    field(offset) = Int(only(reinterpret(UInt16, data[offset + 1:offset + 2])))
+    names = if only(reinterpret(UInt32, data[1:4])) == IO_REPARSE_TAG_SYMLINK 20 else 16 end
+    offset, len = if iszero(field(14)); (field(8), field(10)) else (field(12), field(14)) end
+    chopprefix(transcode(String, collect(reinterpret(UInt16, data[names + offset + 1:names + offset + len]))), "\\??\\")
+end
+
+Base.readlink(base::LocalBase, path::PlatformPath) = opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES)
+Base.readlink(hdl::LocalFileHandle) = (checkopen(hdl); reparsetarget(hdl.fd))
+
+function Base.symlink(linked::AbstractString, base::LocalBase, path::PlatformPath)
+    link = fullpath(base, path)
+    directory = isdir(if isabspath(linked) linked else joinpath(dirname(link), linked) end)
+    flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
+    ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(link)::Ptr{UInt16}, Base.cwstring(linked)::Ptr{UInt16}, flags::UInt32)::UInt8
+    iszero(ok) && Base.windowserror("CreateSymbolicLinkW")
+    nothing
+end
+
+Base.hardlink(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath) =
+    opened(fd -> setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
+
+function copyfile(base::LocalBase, path::PlatformPath, tobase::LocalBase, topath::PlatformPath)
+    ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 0::Cint)::Cint
+    iszero(ok) && Base.windowserror("CopyFileW")
+    nothing
 end
