@@ -95,6 +95,7 @@ function extended(data::String)
     records, at = Dict{String, String}(), 1
     while at <= ncodeunits(data)
         space = findnext(' ', data, at)
+        isnothing(space) && throw(ArgumentError("Malformed extended tar header: no record length at byte $at of $(repr(data))."))
         len = parse(Int, data[at:space - 1])
         key, value = split(data[space + 1:at + len - 2], '='; limit = 2)
         records[key] = value

@@ -1157,6 +1157,11 @@ end
     @test read(Paths.FilePath(overlay, P("/dir/x")), String) == "top" && read(M("/dir/x"), String) == "ux" && read(Paths.FilePath(overlay, P("/link/y")), String) == "ly"
 end
 
+@testset "a tar header that is not one" begin
+    @test Paths.extended("12 path=a/b\n") == Dict("path" => "a/b")
+    @test_throws ArgumentError Paths.extended("garbage")
+end
+
 isnothing(Sys.which("tar")) || @testset "tar archives" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
