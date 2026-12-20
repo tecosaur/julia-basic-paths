@@ -122,45 +122,99 @@ Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = t
 
 # Copying and moving
 
-function Base.cp(src::ActualPath, dst::ActualPath; force::Bool = false, follow_symlinks::Bool = false)
-    vacate("copy", src, dst, force)
-    copytree(base(src), src.path, base(dst), dst.path, follow_symlinks)
-    dst
-end
+const UNMOVABLE = (Libc.EXDEV, Libc.EOPNOTSUPP)
 
-function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
-    vacate("move", src, dst, force)
-    try
-        Base.rename(src, dst; replace = force)
-    catch err
-        err isa SystemError && err.errnum in (Libc.EXDEV, Libc.EOPNOTSUPP) || rethrow()
-        copytree(base(src), src.path, base(dst), dst.path, false)
-        rm(src; recursive = true)
+function Base.cp(src::ActualPath, dst::ActualPath; force::Bool = false, follow_symlinks::Bool = false)
+    inside(dst, src) && throw(ArgumentError("Cannot copy $src to $dst, which is within it."))
+    replacing("copy", src, dst, force) do from
+        copytree(base(from), from.path, base(dst), dst.path, follow_symlinks)
     end
     dst
 end
 
-# As in Base, a destination that exists is only replaced when forced, and never by itself
-function vacate(operation::String, src::ActualPath, dst::ActualPath, force::Bool)
-    ispath(lstat(dst)) || return
-    force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
-    from, to = stat(src), stat(dst)
-    same = ispath(from) && ispath(to) && filesystem(base(src)) === filesystem(base(dst)) &&
-        !iszero(from.inode) && Base.samefile(from, to) # without inodes, every file reports zero
-    same && throw(ArgumentError("Cannot $operation $src onto itself."))
-    rm(dst; recursive = true)
+function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
+    try
+        Base.rename(src, dst; replace = force)
+    catch err
+        err isa SystemError || rethrow()
+        across = err.errnum in UNMOVABLE
+        across || ispath(lstat(dst)) || rethrow()
+        replacing("move", src, dst, force) do from
+            across || return Base.rename(from, dst)
+            copytree(base(from), from.path, base(dst), dst.path, false)
+            rm(from; recursive = true)
+        end
+    end
+    dst
 end
 
-function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool)
+"""
+    replacing(place, operation::String, src::ActualPath, dst::ActualPath, force::Bool)
+
+Have `place(src)` put something at `dst`, in place of what is there if `force`.
+
+What is there is moved aside first, removed once `place` has returned, and
+moved back should it throw. `src` is passed on as it is reached from a handle
+on its directory, where it is still found when it lies within `dst`. A `dst`
+that cannot be moved aside is removed beforehand.
+"""
+function replacing(place, operation::String, src::ActualPath, dst::ActualPath, force::Bool)
+    ispath(lstat(dst)) || return place(src)
+    force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
+    sameentry(stat(src), base(src), stat(dst), base(dst)) && throw(ArgumentError("Cannot $operation $src onto itself."))
+    aside = typeof(dst.path)(string(dst.path, '.', rand(UInt32), ".replaced"))
+    anchored(src) do held
+        try
+            Base.rename(base(dst), dst.path, base(dst), aside; replace = false)
+        catch err
+            err isa SystemError && err.errnum in UNMOVABLE && !inside(src, dst) || rethrow()
+            rm(dst; recursive = true)
+            return place(held)
+        end
+        try
+            place(held)
+        catch
+            ispath(lstat(dst)) && rm(dst; recursive = true)
+            Base.rename(base(dst), aside, base(dst), dst.path)
+            rethrow()
+        end
+        removetree(base(dst), aside)
+    end
+end
+
+# Without inodes every entry reports zero, and those of two filesystems can be numbered alike
+sameentry(a, base::FilesystemBase, b, tobase::FilesystemBase) =
+    !iszero(a.inode) && filesystem(base) === filesystem(tobase) && Base.samefile(a, b)
+
+# Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
+inside(inner::ActualPath, outer::ActualPath) =
+    inner isa FilePath && outer isa FilePath && inner.fs === outer.fs && inner.path != outer.path && startswith(inner.path, outer.path)
+
+# `path` as it is reached from a handle on its directory, which still leads to it once that directory is moved
+function anchored(f, path::ActualPath)
+    above, name = parent(path.path), basename(path.path)
+    (isnothing(above) || isnothing(name)) && return f(path)
+    dir = handle(base(path), above)
+    try
+        f(RelativePath(dir, typeof(path.path)(name)))
+    finally
+        close(dir)
+    end
+end
+
+function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool, into = nothing)
     st = if follow_symlinks stat(base, path) else lstat(base, path) end
     if islink(st)
         symlink(convert(typeof(topath), readlink(base, path)), tobase, topath)
     elseif isdir(st)
+        !isnothing(into) && sameentry(st, base, into, tobase) &&
+            throw(ArgumentError("Cannot copy a directory into itself: $path is where the copy is being made."))
         mkdir(tobase, topath)
         dir, todir = handle(base, path), handle(tobase, topath)
         try
+            into = @something into stat(todir)
             for name in entrynames(children(dir))
-                copytree(dir, typeof(path)(name), todir, typeof(topath)(name), follow_symlinks)
+                copytree(dir, typeof(path)(name), todir, typeof(topath)(name), follow_symlinks, into)
             end
         finally
             close(dir)

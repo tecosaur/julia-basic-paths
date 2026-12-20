@@ -934,8 +934,33 @@ end
         mv(at("d"), away("taken"); force = true)
         @test !ispath(at("d")) && read(away("taken", "inner2", "deep.txt"), String) == "x"
     end
+    function overlap(root)
+        at(parts...) = joinpath(root, P(join(parts, '/')))
+        mkdir(at("pkg")); mkdir(at("pkg", "v1")); write(at("pkg", "v1", "src.jl"), "code"); write(at("pkg", "other"), "o")
+        @test_throws ArgumentError cp(at("pkg"), at("pkg", "v1", "inner"))
+        @test !ispath(at("pkg", "v1", "inner"))
+        mkdir(at("elsewhere")); symlink(at("pkg"), at("elsewhere", "back"))
+        @test_throws ArgumentError cp(at("pkg"), at("elsewhere", "back", "loop"))
+        rm(at("pkg", "loop"); recursive = true); rm(at("elsewhere"); recursive = true)
+        @test errno(() -> mv(at("pkg"), at("pkg", "v1", "in"))) == errno(() -> mv(at("pkg"), at("pkg", "v1", "in"); force = true)) == Libc.EINVAL
+        mkdir(at("kept")); write(at("kept", "k"), "k")
+        @test errno(() -> cp(at("missing"), at("kept"); force = true)) == errno(() -> mv(at("missing"), at("kept"); force = true)) == Libc.ENOENT
+        @test read(at("kept", "k"), String) == "k" && sort(readdir(root)) == ["kept", "pkg"]
+        mkdir(at("twice")); mkdir(at("twice", "v1")); write(at("twice", "v1", "src.jl"), "code"); write(at("twice", "other"), "o")
+        @test cp(at("twice", "v1"), at("twice"); force = true) == at("twice") && readdir(at("twice")) == ["src.jl"]
+        @test mv(at("pkg", "v1"), at("pkg"); force = true) == at("pkg")
+        @test read(at("pkg", "src.jl"), String) == "code" && readdir(at("pkg")) == ["src.jl"] && sort(readdir(root)) == ["kept", "pkg", "twice"]
+        write(at("file"), "f"); mv(at("file"), at("kept"); force = true)
+        @test read(at("kept"), String) == "f" && !ispath(at("file"))
+        mv(at("twice"), at("kept"); force = true)
+        @test readdir(at("kept")) == ["src.jl"] && sort(readdir(root)) == ["kept", "pkg"]
+        mv(at("kept"), at("kept"); force = true)
+        @test readdir(at("kept")) == ["src.jl"]
+    end
     memroot() = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     exercise(memroot(), memroot())
+    overlap(memroot())
+    POSIX && mktempdir(d -> overlap(parse(Paths.LocalFilepath, d)))
     POSIX && mktempdir() do d
         root = parse(Paths.LocalFilepath, d)
         mkdir(p"$root/here"); mkdir(p"$root/there"); mkdir(p"$root/from"); mkdir(p"$root/to")
