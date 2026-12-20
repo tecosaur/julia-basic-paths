@@ -2099,13 +2099,22 @@ Sys.iswindows() || include("local.jl")
 
 Sys.islinux() && include("fuse.jl")
 
-POSIX && @testset "the examples run" begin
-    results = redirect_stdout(devnull) do
-        include(joinpath(@__DIR__, "..", "examples", "run.jl"))
-        invokelatest(getglobal, Main, :results) # defined by the script just run
+POSIX && @testset "the tour builds" begin
+    include(joinpath(@__DIR__, "..", "demos", "generator", "Generator.jl"))
+    tour = joinpath(@__DIR__, "..", "demos", "tour")
+    page, texts... = mktempdir() do site
+        invokelatest(Generator.build, tour, site; budget = 0.0) # each chapter runs, and an error in one is an error here
+        map(name -> read(joinpath(site, name), String), ("index.html", "brief.md", "standard.md", "full.md"))
     end
-    @test length(results) == 15
-    @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
+    @test count("<section class=\"chapter\"", page) == count(endswith(".jl"), readdir(tour))
+    @test occursin("<svg class=\"plot\"", page) && !occursin("/tmp/jl_", page)
+    @test issorted(texts; by = length, lt = <) && allunique(texts)
+    for text in texts
+        @test count(r"^## "m, text) == count(endswith(".jl"), readdir(tour)) && iseven(count(r"^```"m, text))
+        @test !occursin(r"\{(base|paths|bug|standard|full|correctness|ergonomics|performance)\}", text) && !occursin("!!! ", text)
+        headed = Set(Generator.slug(m[1]) for m in eachmatch(r"^##+ (.*)$"m, text))
+        @test issubset((m[1] for m in eachmatch(r"\]\(#([^)]*)\)", text)), headed) # what is linked to is shown
+    end
 end
 
 @testset "a path literal says what it means" begin
