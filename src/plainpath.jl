@@ -91,8 +91,9 @@ function Base.startswith(a::P, b::P) where {P <: PlainPath}
     end
 end
 
-Base.:(<)(a::P, b::P) where {P <: PlainPath} = startswith(b, a)
-Base.:(>)(a::P, b::P) where {P <: PlainPath} = startswith(a, b)
+# The order of containment: a path comes before those that lie within it
+Base.:(<)(a::P, b::P) where {P <: PlainPath} = a != b && startswith(b, a)
+Base.:(>)(a::P, b::P) where {P <: PlainPath} = b < a
 
 function Base.endswith(a::P, b::P) where {P <: PlainPath}
     astr, bstr = String(a), String(b)

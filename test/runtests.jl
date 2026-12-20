@@ -29,6 +29,8 @@ const P = PosixPath
 end
 
 @testset "segment-wise prefix and suffix" begin
+    @test P("/a") < P("/a/b") && P("/a/b") > P("/a") && !(P("/a") < P("/a")) && !(P("/a") > P("/a"))
+    @test !(P("/a/b") < P("/a")) && !(P("/ab") > P("/a")) && P("/a") <= P("/a") && P("/a") <= P("/a/b")
     @test startswith(P("/a/b"), P("/"))
     @test startswith(P("/a/b"), P("/a"))
     @test startswith(P("/"), P("/"))
@@ -37,6 +39,14 @@ end
     @test endswith(P("/a/b"), P("b"))
     @test endswith(P("/a/b"), P("a/b"))
     @test !endswith(P("foobar"), P("bar"))
+end
+
+@testset "a path has as many segments as it iterates" begin
+    for path in (P("/"), P("/a/b"), P("a/b"), P("."), P("../a"), WindowsPath("C:\\Users\\ada"), WindowsPath("C:\\"), WindowsPath("a\\b"))
+        @test length(path) == length(collect(path)) == count(Returns(true), path)
+    end
+    @test collect(P("/")) == ["/"] && collect(P("/a/b")) == ["/", "a", "b"] && collect(P("a/b")) == ["a", "b"]
+    @test collect(WindowsPath("C:\\Users\\ada")) == ["C:\\", "Users", "ada"] && collect(WindowsPath("C:\\")) == [String(WindowsPath("C:\\"))]
 end
 
 @testset "broadcasting treats a path as a scalar" begin
@@ -175,6 +185,9 @@ end
     @test p"$mroot/output/$name.txt" == Paths.MemoryFilepath(fs, "/output/report.txt")
     @test p"$mroot/$segs" isa Paths.MemoryFilepath
     @test_throws ArgumentError p"$mroot/$dir"
+    @test_throws ArgumentError p"$mroot/x"posix
+    @test_throws ArgumentError p"$dir/x"posix
+    @test p"$(convert(P, dir))/x"posix === P("/srv/data/x") && p"$name/x"posix === P("report/x")
     @test_throws ArgumentError p"$mroot/$rel"
     @test_throws Paths.InvalidSegment p"$mroot/$bad"
     located(base, leaf) = p"$base/sub/$leaf"
@@ -914,4 +927,36 @@ end
                                             UInt32(Paths.SYNCHRONIZE), Paths.FILE_OPEN, UInt32(0))
 end
 
+end
+# Written with the operations it tests, and like them never run
+Sys.iswindows() && @testset "windows mutation, metadata and links" begin
+    mktempdir() do d
+        root = parse(Paths.LocalFilepath, d)
+        W(s) = joinpath(root, WindowsPath(s))
+        @test mkdir(W("dir")) == W("dir") && isdir(W("dir"))
+        @test_throws SystemError mkdir(W("dir"))
+        write(W("dir\\f.txt"), "one")
+        dir = handle(W("dir"))
+        beneath(s) = Paths.RelativePath(dir, WindowsPath(s))
+        touch(beneath("t"))
+        @test isfile(W("dir\\t")) && read(beneath("f.txt"), String) == "one"
+        @test Base.rename(beneath("t"), W("moved")) == W("moved") && !ispath(W("dir\\t")) && isfile(W("moved"))
+        @test_throws SystemError Base.rename(W("moved"), W("dir\\f.txt"); replace = false)
+        @test_throws SystemError open(W("moved"); write = true, create = true, exclusive = true)
+        hardlink(W("dir\\f.txt"), beneath("hard"))
+        @test read(W("dir\\hard"), String) == "one" && stat(W("dir\\hard")).nlink == 2
+        cp(W("dir\\f.txt"), W("copy.txt")); mv(W("copy.txt"), W("dir\\copy.txt"))
+        @test read(W("dir\\copy.txt"), String) == "one" && readdir(W("dir")) == ["copy.txt", "f.txt", "hard"]
+        Paths.utime(W("moved"), 1.0e9, 1.2e9)
+        @test mtime(W("moved")) == 1.2e9
+        chmod(W("moved"), 0o444)
+        @test !iswritable(W("moved"))
+        chmod(W("moved"), 0o644)
+        @test iswritable(W("moved")) && truncate(W("dir\\f.txt"), 2) == W("dir\\f.txt") && read(W("dir\\f.txt"), String) == "on"
+        linked = try symlink("dir\\f.txt", W("link")); true catch; false end # needs developer mode, or privilege
+        linked && @test islink(W("link")) && readlink(W("link")) == "dir\\f.txt" && read(W("link"), String) == "on"
+        close(dir)
+        @test_throws SystemError rm(W("dir"))
+        @test rm(W("dir"); recursive = true) == W("dir") && !ispath(W("dir"))
+    end
 end

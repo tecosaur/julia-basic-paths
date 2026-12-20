@@ -50,23 +50,17 @@ function Base.basename(path::GenericPlainPath{P}) where {P <: PlainPath}
     end
 end
 
-Base.length(path::GenericPlainPath) =
-    count(==(separatorbyte(typeof(path))), codeunits(path.data)) + (path.rootsep ∈ (0, 1))
-
-function Base.iterate(path::GenericPlainPath{P}) where {P}
-    isempty(path.data) && return nothing # Should never happen
-    iterate(path, 0)
+function Base.length(path::GenericPlainPath)
+    beyond = view(codeunits(path.data), path.rootsep + 1:ncodeunits(path.data))
+    !iszero(path.rootsep) + if isempty(beyond) 0 else count(==(separatorbyte(typeof(path))), beyond) + 1 end
 end
 
-function Base.iterate(path::GenericPlainPath{P}, start::Int) where {P}
-    start >= ncodeunits(path.data) && return nothing
-    nextsep = findnext(==(separatorbyte(P)), codeunits(path.data), start + 1)
-    stop, nextstart = if isnothing(nextsep)
-        ncodeunits(path.data) - start, ncodeunits(path.data)
-    else
-        nextsep - start - !(isone(nextsep) && isone(path.rootsep)), nextsep
-    end
-    Base.raw_substring(path.data, start + 1, stop), nextstart
+# The root is one segment, however it is spelt, and each state is the index of the separator before the next
+function Base.iterate(path::GenericPlainPath{P}, start::Int = 0) where {P}
+    start >= ncodeunits(path.data) && return
+    start < path.rootsep && return Base.raw_substring(path.data, 1, min(path.rootsep, ncodeunits(path.data))), Int(path.rootsep)
+    stop = something(findnext(==(separatorbyte(P)), codeunits(path.data), start + 1), ncodeunits(path.data) + 1)
+    Base.raw_substring(path.data, start + 1, stop - start - 1), stop
 end
 
 struct AbsolutePathError{P <: GenericPlainPath} <: Exception

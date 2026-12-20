@@ -95,7 +95,7 @@ macro p_str(raw_path::String, flags...)
     elseif isempty(flags)
         :(leading($pathkind, $(esc(val)), $site))
     else
-        :(component($pathkind, $(esc(val)), $site))
+        :(pure($pathkind, $(esc(val)), $site))
     end
     purekind = if isempty(flags) PlatformPath else pathkind end
     literal(text::AbstractString) = if !isempty(components)
@@ -236,6 +236,16 @@ whichever kind, and otherwise a `K`.
 """
 leading(::Type, path::PlainPath, site) = (checkstandalone(path, site); path)
 leading(::Type{K}, value, site) where {K} = component(K, value, site)
+
+"""
+    pure(K::Type{<:PlainPath}, value, site) -> K
+
+Interpret `value`, interpolated at the start of a path literal with a flag, as
+the pure path of the kind `K` that the flag says the literal is.
+"""
+pure(::Type{K}, path::FilePath, site) where {K} =
+    throw(ArgumentError("Cannot begin a path literal that its flag makes a pure $K with `\$$(site.name)`, a path within a filesystem. Interpolate its pure path (`convert($K, $(site.name))`), or leave off the flag."))
+pure(::Type{K}, value, site) where {K} = component(K, value, site)
 
 function checkstandalone(value, (; name, prefix, suffix, isdelimited))
     isdelimited ||
