@@ -3,6 +3,10 @@ using Paths
 
 const P = PosixPath
 
+# The local filesystem is tested wherever it is POSIX; only Linux has a way to count the descriptors left open
+const POSIX = !Sys.iswindows()
+openfds() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
+
 @testset "joinpath with pseudoparent segments" begin
     @test String(joinpath(P("/a/b/c"), P("../d"))) == "/a/b/d"
     @test String(joinpath(P("/a/b/c"), P("../../d"))) == "/a/d"
@@ -227,7 +231,7 @@ end
     @test_throws Paths.InvalidSegment M("/a\0")
 end
 
-if Sys.islinux()
+if POSIX
     @testset "directory traversal" begin
         mktempdir() do d
             write(joinpath(d, "a.txt"), "x")
@@ -235,7 +239,6 @@ if Sys.islinux()
             mkdir(joinpath(d, "empty"))
             symlink(joinpath(d, "sub"), joinpath(d, "linkdir")); symlink(joinpath(d, "a.txt"), joinpath(d, "linkfile"))
             root = parse(Paths.LocalFilepath, d)
-            openfds() = length(readdir("/proc/self/fd"))
             bname(e) = String(basename(e))
             leaves(x; kw...) = sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, x; kw...))
             fds = openfds()
@@ -281,7 +284,7 @@ if Sys.islinux()
             @test isopen(reader)
             @test first(reader) isa Paths.DirEntry
             @test length(collect(reader)) == 5
-            @test openfds() == fds + 1
+            Sys.islinux() && @test openfds() == fds + 1
             @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
             @test sort(map(e -> String(Paths.relpath(e)), Paths.children(root))) == sort(readdir(d))
             @test all(e -> String(parent(e)) == ".", Paths.children(root))
@@ -604,7 +607,7 @@ end
     @test isfile(Paths.RelativePath(dir, P("f"))) && !ispath(Paths.RelativePath(dir, P("g")))
     close(dir)
     @test_throws ArgumentError isfile(Paths.RelativePath(dir, P("f")))
-    Sys.islinux() && mktempdir() do d
+    POSIX && mktempdir() do d
         root = parse(Paths.LocalFilepath, d)
         write(joinpath(d, "f"), "abc"); symlink("f", joinpath(d, "l"))
         @test isdir(root) && ispath(root) && isfile(p"$root/f") && filesize(p"$root/f") == 3
@@ -672,9 +675,8 @@ end
     end
     memroot = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     exercise(memroot, handle(memroot))
-    Sys.islinux() && mktempdir() do d
+    POSIX && mktempdir() do d
         root = parse(Paths.LocalFilepath, d)
-        openfds() = length(readdir("/proc/self/fd"))
         before = openfds()
         hdl = handle(root)
         exercise(root, hdl)
@@ -731,7 +733,7 @@ end
     end
     memroot() = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     exercise(memroot(), memroot())
-    Sys.islinux() && mktempdir() do d
+    POSIX && mktempdir() do d
         root = parse(Paths.LocalFilepath, d)
         mkdir(p"$root/here"); mkdir(p"$root/there"); mkdir(p"$root/from"); mkdir(p"$root/to")
         exercise(p"$root/here", p"$root/there")
@@ -960,3 +962,5 @@ Sys.iswindows() && @testset "windows mutation, metadata and links" begin
         @test rm(W("dir"); recursive = true) == W("dir") && !ispath(W("dir"))
     end
 end
+
+Sys.iswindows() || include("local.jl")

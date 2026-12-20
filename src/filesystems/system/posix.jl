@@ -1,8 +1,8 @@
 using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
-# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handleaccess`, `kernelcopy`, `renamenew`,
-# and `handlechmod`, `handlechown` and `handleutime`.
+# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handlelink`, `handleaccess`, `kernelcopy`,
+# `renamenew`, and `handlechmod`, `handlechown` and `handleutime`.
 @static if Sys.islinux()
     include("linux.jl")
 elseif Sys.isfreebsd()
@@ -30,7 +30,7 @@ accessflags(read::Bool, write::Bool) =
     if read && write JL_O_RDWR elseif write JL_O_WRONLY elseif read JL_O_RDONLY else O_PATH end
 
 handle(base::LocalBase, path::PlatformPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
-    openat(dirfd(base), path, accessflags(read, write) | if follow 0 else JL_O_NOFOLLOW end)
+    openat(dirfd(base), path, accessflags(read, write) | if follow 0 else O_LINK end)
 
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
@@ -293,6 +293,7 @@ function Base.iterate(reader::DirReader, ::Nothing)
         end
         dent = reader.pos
         reader.pos += @inbounds buf[dent + DENT_RECLEN_OFFSET + 1] | UInt16(buf[dent + DENT_RECLEN_OFFSET + 2]) << 8
+        DENT_SKIPS_UNNUMBERED && iszero(GC.@preserve buf unsafe_load(Ptr{UInt64}(pointer(buf, dent + 1)))) && continue
         nameoffset = dent + DENT_NAME_OFFSET + 1
         namelen = something(findnext(iszero, buf, nameoffset)) - nameoffset
         @inbounds (namelen == 1 && buf[nameoffset] == UInt8('.')) && continue
@@ -335,8 +336,6 @@ Base.stat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), 0, "<DirE
 Base.lstat(entry::DirEntry) = statat(entry.reader.fd, entryname(entry), AT_SYMLINK_NOFOLLOW, "<DirEntry>")
 
 # Mutation
-
-const AT_REMOVEDIR = 0x200
 
 failed(operation::String, name) = throw(SystemError(operation, Libc.errno(), String(name)))
 checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
@@ -409,7 +408,7 @@ Base.symlink(target::AbstractString, base::LocalBase, path::PlatformPath) =
     checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
 Base.readlink(base::LocalBase, path::PlatformPath) = readlinkat(dirfd(base), path)
-Base.readlink(hdl::LocalFileHandle) = readlinkat(dirfd(hdl), "")
+Base.readlink(hdl::LocalFileHandle) = handlelink(dirfd(hdl))
 
 function readlinkat(dirfd::RawFD, name)
     target = Vector{UInt8}(undef, 256)

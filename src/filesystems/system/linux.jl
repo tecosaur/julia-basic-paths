@@ -2,6 +2,7 @@ const AT_FDCWD = -100
 const AT_SYMLINK_NOFOLLOW = 0x100
 const AT_REMOVEDIR = 0x200
 const AT_EMPTY_PATH = 0x1000
+const O_LINK = JL_O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
 const O_PATH = 0x00200000
 
 @static if Sys.ARCH === :x86_64
@@ -55,6 +56,7 @@ end
 const DENT_RECLEN_OFFSET = 16
 const DENT_TYPE_OFFSET = 18
 const DENT_NAME_OFFSET = 19
+const DENT_SKIPS_UNNUMBERED = false
 
 const DirStream = RawFD
 
@@ -68,6 +70,7 @@ procpath(fd::RawFD) = string("/proc/self/fd/", reinterpret(Int32, fd))
 reopenfd(fd::RawFD, flags::Integer) = @ccall open(procpath(fd)::Cstring, flags::Cint)::RawFD
 handlepath(fd::RawFD) = readlink(procpath(fd))
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
+handlelink(fd::RawFD) = readlinkat(fd, "")
 
 function kernelcopy(from::RawFD, to::RawFD)
     copied = 1

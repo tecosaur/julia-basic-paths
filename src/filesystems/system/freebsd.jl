@@ -1,9 +1,9 @@
-# FIXME: Written from the FreeBSD 13+ headers for 64-bit systems, and never run.
-# Directory entries with a zero `d_fileno`, which libc's `readdir` hides, are not skipped.
+# For FreeBSD 13 and later on 64-bit systems; run on FreeBSD 14.5 (amd64).
 const AT_FDCWD = -100
 const AT_SYMLINK_NOFOLLOW = 0x0200
 const AT_REMOVEDIR = 0x0800
 const AT_EMPTY_PATH = 0x4000
+const O_LINK = JL_O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
 const O_PATH = 0x00400000
 const O_EMPTY_PATH = 0x02000000
 
@@ -37,6 +37,7 @@ const StatForm = @NamedTuple{
 const DENT_RECLEN_OFFSET = 16
 const DENT_TYPE_OFFSET = 18
 const DENT_NAME_OFFSET = 24
+const DENT_SKIPS_UNNUMBERED = true # an entry with no inode number is an unused slot, which libc's `readdir` hides too
 
 const DirStream = RawFD
 
@@ -46,8 +47,14 @@ readentries(fd::RawFD, buf::Memory{UInt8}) =
 rewind(fd::RawFD) = @ccall lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
 closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
-reopenfd(fd::RawFD, flags::Integer) = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH)::Cint; 0::Cint)::RawFD
+# Asked to open a symbolic link itself, FreeBSD answers EMLINK where the others answer ELOOP
+function reopenfd(fd::RawFD, flags::Integer)
+    newfd = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH)::Cint; 0::Cint)::RawFD
+    reinterpret(Int32, newfd) < 0 && Libc.errno() == Libc.EMLINK && Libc.errno(Libc.ELOOP)
+    newfd
+end
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
+handlelink(fd::RawFD) = readlinkat(fd, "")
 
 # `struct kinfo_file`, whose last field is the path
 const F_KINFO = 22
@@ -72,7 +79,11 @@ function kernelcopy(from::RawFD, to::RawFD)
     iszero(copied)
 end
 
-renamenew(::RawFD, ::String, ::RawFD, ::String) = (Libc.errno(Libc.EOPNOTSUPP); Cint(-1)) # there is no `renameat2`
+# There is no `renameat2`: the destination is looked for and then renamed onto, between which it can appear
+function renamenew(from::RawFD, path::String, to::RawFD, topath::String)
+    iszero(@ccall faccessat(to::RawFD, topath::Cstring, 0::Cint, AT_SYMLINK_NOFOLLOW::Cint)::Cint) && return (Libc.errno(Libc.EEXIST); Cint(-1))
+    @ccall renameat(from::RawFD, path::Cstring, to::RawFD, topath::Cstring)::Cint
+end
 
 handlechmod(fd::RawFD, mode::Integer) = @ccall fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
 handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall fchownat(fd::RawFD, ""::Cstring, owner::Cuint, group::Cuint, AT_EMPTY_PATH::Cint)::Cint

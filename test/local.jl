@@ -1,0 +1,54 @@
+# The local filesystem as any POSIX system should have it: this has passed on Linux (x86-64, aarch64) and FreeBSD 14
+
+@testset "the local filesystem on $(Sys.KERNEL)" begin
+    errno(f) = try f(); 0 catch err; err.errnum end
+    mktempdir() do d
+        write(joinpath(d, "f"), "hello"); mkdir(joinpath(d, "dir")); symlink("f", joinpath(d, "link")); chmod(joinpath(d, "f"), 0o640)
+        hardlink(joinpath(d, "f"), joinpath(d, "hard"))
+        root = parse(Paths.LocalFilepath, d)
+        at(s) = joinpath(root, P(s))
+        for name in ("f", "dir", "link", "hard")
+            ours, theirs = stat(at(name)), stat(joinpath(d, name))
+            for field in (:device, :inode, :mode, :nlink, :uid, :gid, :rdev, :size, :blksize, :blocks, :mtime, :ctime)
+                narrowed(value) = if field in (:device, :rdev) value % UInt32 else value end # Base keeps 32 bits of a device number
+                @test narrowed(getfield(ours, field)) == narrowed(getfield(theirs, field))
+            end
+        end
+        @test islink(lstat(at("link"))) && readlink(at("link")) == "f" && read(at("link"), String) == "hello"
+        hdl = handle(at("f"))
+        @test stat(hdl).size == 5 && stat(hdl).inode == stat(joinpath(d, "f")).inode && read(hdl, String) == "hello"
+        @test (endswith(sprint(show, hdl), "/f\")") || endswith(sprint(show, hdl), "/hard\")")) && isreadable(hdl) && isreadable(at("f")) && !isexecutable(at("f"))
+        link = handle(at("link"); follow = false)
+        @test islink(stat(link)) && readlink(link) == "f"
+        @test sort([String(basename(e)) for e in Paths.children(root)]) == ["dir", "f", "hard", "link"]
+        kinds = Dict(String(basename(e)) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(root))
+        @test kinds["dir"] == (true, false, false) && kinds["link"] == (false, true, true) && kinds["f"] == (false, false, true)
+        @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 15
+        dir = handle(at("dir"))
+        write(Paths.RelativePath(dir, P("inner")), "x"); mkdir(dir, P("sub")); touch(Paths.RelativePath(dir, P("sub/t")))
+        @test readdir(at("dir")) == ["inner", "sub"] && isfile(at("dir/sub/t")) && read(Paths.RelativePath(dir, P("../f")), String) == "hello"
+        @test errno(() -> mkdir(at("dir"))) == Libc.EEXIST && errno(() -> rm(at("dir"))) == Libc.ENOTEMPTY && errno(() -> stat(at("nope"))) == Libc.ENOENT
+        Base.rename(at("dir/inner"), at("moved")); hardlink(at("moved"), at("dir/again")); symlink("../moved", at("dir/up"))
+        @test read(at("dir/up"), String) == "x" && stat(at("moved")).nlink == 2
+        noreplace = errno(() -> Base.rename(at("moved"), at("f"); replace = false))
+        @test noreplace in (Libc.EEXIST, Libc.EOPNOTSUPP)
+        @test errno(() -> open(at("f"); write = true, create = true, exclusive = true)) == Libc.EEXIST
+        Paths.utime(at("f"), 1000, 2000.5); chmod(at("f"), 0o600); chmod(hdl, 0o604); Paths.utime(hdl, 5, 3000.25); chown(at("f"), -1, -1)
+        @test mtime(joinpath(d, "f")) == 3000.25 && filemode(joinpath(d, "f")) & 0o777 == 0o604
+        truncate(at("f"), 2)
+        @test read(joinpath(d, "f"), String) == "he"
+        write(at("script"), "#!/bin/sh"); chmod(at("script"), 0o755); cp(at("script"), at("copy")); cp(at("dir"), at("tree")); mv(at("tree"), at("tree2"))
+        @test read(at("copy"), String) == "#!/bin/sh" && isexecutable(at("copy")) && readlink(at("tree2/up")) == "../moved" && !ispath(at("tree"))
+        mkpath(at("a/b/c")); rm(at("a"); recursive = true)
+        @test !ispath(at("a"))
+        jail = Paths.JailedFilesystem(at("dir"))
+        J(s) = Paths.FilePath(jail, P(s))
+        @test read(J("/sub/../again"), String) == "x" && errno(() -> read(J("/up"))) == Libc.ENOENT && readdir(J("/")) == ["again", "sub", "up"]
+        write(J("/../escaped"), "inside")
+        @test isfile(at("dir/escaped")) && !ispath(at("escaped"))
+        mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
+        cp(at("dir"), p"$mem/dir"); cp(p"$mem/dir", at("back"))
+        @test read(at("back/again"), String) == "x"
+        foreach(close, (hdl, link, dir))
+    end
+end

@@ -1,4 +1,4 @@
-# FIXME: Written from the macOS headers, and never run.
+# For macOS on Apple Silicon; run on macOS 26.
 # A handle is opened for reading, as there is no `O_PATH`: one cannot be taken of an unreadable file.
 Sys.ARCH === :x86_64 &&
     error("Paths has no local filesystem backend for Intel macOS, where libc exports these calls under `\$INODE64` names")
@@ -7,6 +7,7 @@ const AT_FDCWD = -2
 const AT_SYMLINK_NOFOLLOW = 0x0020
 const AT_REMOVEDIR = 0x0080
 const O_PATH = JL_O_RDONLY
+const O_LINK = 0x00200000 # `O_SYMLINK`: `O_NOFOLLOW` would refuse a symbolic link, where this opens it
 
 const StatForm = @NamedTuple{
     dev::UInt32,
@@ -37,6 +38,7 @@ const StatForm = @NamedTuple{
 const DENT_RECLEN_OFFSET = 16
 const DENT_TYPE_OFFSET = 20
 const DENT_NAME_OFFSET = 21
+const DENT_SKIPS_UNNUMBERED = false
 
 # There is no call to read raw entries, so each is copied from libc's `DIR` as it is read
 const DirStream = Ptr{Cvoid}
@@ -68,7 +70,29 @@ function handlepath(fd::RawFD)
     GC.@preserve path unsafe_string(pointer(path))
 end
 
-reopenfd(fd::RawFD, flags::Integer) = @ccall open(handlepath(fd)::Cstring, flags::Cint)::RawFD
+# There is no way to open again what a descriptor refers to but by its path, where something else may now be.
+# What is opened is so checked to be the same file, and failing that the descriptor itself is read, whose position
+# is shared between all who read it.
+function reopenfd(fd::RawFD, flags::Integer)
+    held = stat(fd)
+    islink(held) && return (Libc.errno(Libc.ELOOP); RawFD(-1))
+    newfd = @ccall open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW)::Cint)::RawFD
+    if reinterpret(Int32, newfd) >= 0
+        samefile(held, stat(newfd)) && return newfd
+        @ccall close(newfd::RawFD)::Cint
+    end
+    flags == JL_O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
+    shared = @ccall dup(fd::RawFD)::RawFD
+    @ccall lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
+    shared
+end
+
+function handlelink(fd::RawFD)
+    target = Vector{UInt8}(undef, MAXPATHLEN)
+    n = @ccall freadlink(fd::RawFD, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
+    n < 0 && failed("readlink", "")
+    String(resize!(target, n))
+end
 handleaccess(fd::RawFD, mode::Integer) = accessat(RawFD(AT_FDCWD), handlepath(fd), mode, 0)
 
 const COPYFILE_DATA = 0x00000008
