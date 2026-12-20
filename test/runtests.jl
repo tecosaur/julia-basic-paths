@@ -77,6 +77,21 @@ end
     @test `ls $p`.exec == ["ls", "/tmp/x"]
     @test `ls $([p, p])`.exec == ["ls", "/tmp/x", "/tmp/x"]
     @test unsafe_string(Base.unsafe_convert(Cstring, Base.cconvert(Cstring, p))) == "/tmp/x"
+    here = parse(Paths.LocalFilepath, pwd())
+    @test `ls $here`.exec == ["ls", String(here.path)]
+    @test `ls $([here, here])`.exec == ["ls", String(here.path), String(here.path)]
+end
+
+@testset "where a filesystem is mounted" begin
+    mem = Paths.root(Paths.MemoryFilesystem())
+    mkdir(p"$mem/dir")
+    @test ismount(mem) && !ismount(p"$mem/dir") && !ismount(p"$mem/missing")
+    mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, tmp)
+        symlink("/", p"$dir/link")
+        @test ismount(root(dir)) && !ismount(dir) && !ismount(p"$dir/missing") && !ismount(p"$dir/link")
+    end
+    Sys.islinux() && @test ismount(p"/proc")
 end
 
 @testset "parent preserves segment structure" begin

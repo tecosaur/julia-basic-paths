@@ -15,7 +15,7 @@ end
 function connected(body, root)
     sockets = zeros(Cint, 2)
     @ccall socketpair(1::Cint, 5::Cint, 0::Cint, sockets::Ptr{Cint})::Cint # SOCK_SEQPACKET keeps each message whole
-    mount = Paths.FUSE.Mount(root, RawFD(sockets[1]), "")
+    mount = Paths.FUSE.Mount(root, RawFD(sockets[1]), p"/nowhere")
     try
         body(Kernel(RawFD(sockets[2]), 0), mount)
     finally
@@ -179,7 +179,7 @@ mountable() = ispath("/dev/fuse") && !isnothing(Sys.which("fusermount3"))
 
 function mounted(body, root)
     mktempdir() do mountpoint
-        mount = Paths.FUSE.mount(root, mountpoint)
+        mount = Paths.FUSE.mount(root, parse(Paths.LocalFilepath, mountpoint))
         try
             body(mountpoint)
         finally

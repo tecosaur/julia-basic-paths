@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using Base.Filesystem: S_IFMT, S_IFREG
-using ..Paths: AbstractFileHandle, PlainPath, Unhandleable, ActualPath, handle, children, utime, ESTALE
+using ..Paths: AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, handle, children, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -176,7 +176,7 @@ forgets it.
 """
 mutable struct Mount{H <: AbstractFileHandle, P <: PlainPath{Unhandleable}}
     const fd::RawFD
-    const mountpoint::String
+    const mountpoint::LocalFilepath
     const nodes::Dict{UInt64, Node{H}}
     const ids::Dict{Tuple{UInt, UInt}, UInt64}
     const streams::Dict{UInt64, IO}
@@ -189,7 +189,7 @@ end
 Base.show(io::IO, mount::Mount) = print(io, "Mount(", repr(mount.mountpoint), ", ", length(mount.nodes), " nodes)")
 
 """
-    mount(root::Path, mountpoint::AbstractString) -> Mount
+    mount(root::Path, mountpoint::LocalFilepath) -> Mount
 
 Serve the directory `root` at the existing, empty directory `mountpoint`
 through FUSE, until the `Mount` that is returned is `close`d.
@@ -201,9 +201,9 @@ Requests are answered one at a time, on a thread that the mount has to itself.
 A blocking call into the mountpoint from this process can still wait on itself,
 should the garbage collector come to wait on the caller: use another process.
 """
-function mount(root::ActualPath, mountpoint::AbstractString)
+function mount(root::ActualPath, mountpoint::LocalFilepath)
     isdir(root) || throw(ArgumentError("Cannot mount $root, which is not a directory"))
-    Mount(root, fusedevice(String(mountpoint)), String(mountpoint))
+    Mount(root, fusedevice(mountpoint), mountpoint)
 end
 
 function Base.close(mount::Mount)
@@ -236,7 +236,7 @@ function served(::Ptr{Cvoid})
     C_NULL
 end
 
-function Mount(root::ActualPath, fd::RawFD, mountpoint::String)
+function Mount(root::ActualPath, fd::RawFD, mountpoint::LocalFilepath)
     hdl, thread, entry = handle(root), Ref{Culong}(), @cfunction(served, Ptr{Cvoid}, (Ptr{Cvoid},))
     mount = Mount{typeof(hdl), typeof(root.path)}(fd, mountpoint, Dict(FUSE_ROOT => Node(hdl, (UInt(0), UInt(0)), UInt64(1))),
                                                   Dict(), Dict(), Dict(), Vector{UInt8}(undef, MAX_WRITE), Base.Event(), FUSE_ROOT + 1)
@@ -266,7 +266,7 @@ struct MsgHdr
     flags::Cint
 end
 
-function fusedevice(mountpoint::String)
+function fusedevice(mountpoint::LocalFilepath)
     sockets = zeros(Cint, 2)
     (@ccall socketpair(AF_UNIX::Cint, (SOCK_STREAM | SOCK_CLOEXEC)::Cint, 0::Cint, sockets::Ptr{Cint})::Cint) < 0 &&
         throw(SystemError("socketpair"))

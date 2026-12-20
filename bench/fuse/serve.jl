@@ -2,5 +2,5 @@
 
 using Paths
 
-mount = Paths.FUSE.mount(Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/"), ARGS[1])
+mount = Paths.FUSE.mount(Paths.root(Paths.MemoryFilesystem()), parse(Paths.LocalFilepath, ARGS[1]))
 wait(mount)

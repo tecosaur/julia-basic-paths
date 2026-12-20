@@ -176,6 +176,11 @@ end
 
 Base.lstat(path::ActualPath) = lstat(base(path), path.path)
 Base.islink(path::ActualPath) = islink(lstat(path))
+
+function Base.ismount(path::ActualPath)
+    here, above = lstat(path), lstat(something(parent(path), path))
+    isdir(here) && (here.device != above.device || here.inode == above.inode)
+end
 Base.readlink(path::ActualPath) = readlink(base(path), path.path)
 Base.symlink(target::AbstractString, link::ActualPath) = (symlink(target, base(link), link.path); link)
 Base.hardlink(src::ActualPath, dst::ActualPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
