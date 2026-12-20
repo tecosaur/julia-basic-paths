@@ -154,7 +154,7 @@ end
 function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool)
     st = if follow_symlinks stat(base, path) else lstat(base, path) end
     if islink(st)
-        symlink(readlink(base, path), tobase, topath)
+        symlink(convert(typeof(topath), readlink(base, path)), tobase, topath)
     elseif isdir(st)
         mkdir(tobase, topath)
         dir, todir = handle(base, path), handle(tobase, topath)
@@ -178,11 +178,25 @@ Base.lstat(path::ActualPath) = lstat(base(path), path.path)
 Base.islink(path::ActualPath) = islink(lstat(path))
 
 function Base.ismount(path::ActualPath)
-    here, above = lstat(path), lstat(something(parent(path), path))
+    here, above = lstat(path), lstat(base(path), something(parent(path.path), path.path))
     isdir(here) && (here.device != above.device || here.inode == above.inode)
 end
+
 Base.readlink(path::ActualPath) = readlink(base(path), path.path)
-Base.symlink(target::AbstractString, link::ActualPath) = (symlink(target, base(link), link.path); link)
+
+function Base.symlink(target::PlainPath, link::ActualPath)
+    target isa pathtype(link) ||
+        throw(ArgumentError("Cannot make $link a link to $target, a $(typeof(target)): paths there are of type $(pathtype(link))."))
+    symlink(target, base(link), link.path)
+    link
+end
+
+function Base.symlink(target::FilePath, link::ActualPath)
+    target.fs === filesystem(base(link)) ||
+        throw(ArgumentError("Cannot make $link a link to $target, which is in another filesystem: a link leads to a path of its own filesystem."))
+    symlink(target.path, link)
+end
+
 Base.hardlink(src::ActualPath, dst::ActualPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
 
 # A handle that is a path
@@ -239,7 +253,7 @@ for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(B
     @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
 end
 
-Base.symlink(target::AbstractString, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
+Base.symlink(target::P, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
     symlink(target, hdl.fs, joinpath(hdl.path, path))
 
 # Operations with two ends, either of which may be a `PathHandle`

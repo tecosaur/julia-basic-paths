@@ -654,14 +654,13 @@ function reparsetarget(fd::WindowsRawSocket)
     chopprefix(transcode(String, collect(reinterpret(UInt16, data[names + offset + 1:names + offset + len]))), "\\??\\")
 end
 
-Base.readlink(base::LocalBase, path::PlatformPath) = opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES)
-Base.readlink(hdl::LocalFileHandle) = (checkopen(hdl); reparsetarget(hdl.fd))
+Base.readlink(base::LocalBase, path::PlatformPath) = PlatformPath(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
+Base.readlink(hdl::LocalFileHandle) = (checkopen(hdl); PlatformPath(reparsetarget(hdl.fd)))
 
-function Base.symlink(linked::AbstractString, base::LocalBase, path::PlatformPath)
-    link = fullpath(base, path)
-    directory = isdir(if isabspath(linked) linked else joinpath(dirname(link), linked) end)
+function Base.symlink(target::PlatformPath, base::LocalBase, path::PlatformPath)
+    directory = isdir(if isabsolute(target) stat(LocalFilesystem(), target) else stat(base, joinpath(something(parent(path), path), target)) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
-    ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(link)::Ptr{UInt16}, Base.cwstring(linked)::Ptr{UInt16}, flags::UInt32)::UInt8
+    ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(String(target))::Ptr{UInt16}, flags::UInt32)::UInt8
     iszero(ok) && failed("CreateSymbolicLinkW")
     nothing
 end

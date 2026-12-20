@@ -71,7 +71,7 @@ function step(jail::JailedFilesystem{F, H, P}, dir::H, name::String, hops::Int) 
     end
     hdl = handle(dir, P(name); follow = false)
     islink(stat(hdl)) || return hdl
-    target = P(readlink(hdl))
+    target = readlink(hdl)
     close(hdl)
     descend(jail, dir, target, hops + 1)
 end
@@ -91,7 +91,7 @@ function slot(jail::JailedFilesystem{F, H, P}, from::H, path::P, follow::Bool, h
     follow || return dir, name
     islink(lstat(dir, name)) || return dir, name
     try
-        slot(jail, dir, P(readlink(dir, name)), true, hops + 1)
+        slot(jail, dir, readlink(dir, name), true, hops + 1)
     finally
         close(dir)
     end
@@ -177,6 +177,6 @@ end
 
 Base.lstat(base::JailBase, path::AbstractPath) = orabsent(() -> resolved(stat, base, path; follow = false), string(path))
 Base.readlink(base::JailBase, path::AbstractPath) = resolved(readlink, base, path; follow = false)
-Base.symlink(target::AbstractString, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
+Base.symlink(target::PlainPath, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
 
 Base.close(jail::JailedFilesystem) = close(jail.root)

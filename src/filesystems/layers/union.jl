@@ -87,7 +87,7 @@ function canonical(fs::UnionFilesystem, from::Union{P, Nothing}, path::P, follow
             final || throw(SystemError(string(path), Libc.ENOENT))
             candidate
         elseif islink(found[2]) && (follow || !final)
-            canonical(fs, current, P(readlink(found[1], candidate)), true, hops + 1)
+            canonical(fs, current, readlink(found[1], candidate), true, hops + 1)
         elseif isdir(found[2]) || final
             candidate
         else

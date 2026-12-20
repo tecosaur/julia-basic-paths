@@ -571,9 +571,9 @@ utime(hdl::MemoryFileHandle, atime::Real, mtime::Real) = (checkopen(hdl); settim
 
 Base.lstat(base::MemoryBase, path::PosixPath) = statpath(base, path, false)
 
-function Base.symlink(target::AbstractString, base::MemoryBase, path::PosixPath)
+function Base.symlink(target::PosixPath, base::MemoryBase, path::PosixPath)
     fs, start = origin(base, path)
-    @lock fs.lock create!(fs, start, path, PosixPath(target), S_IFLNK | 0o777)
+    @lock fs.lock create!(fs, start, path, target, S_IFLNK | 0o777)
     nothing
 end
 
@@ -583,7 +583,7 @@ Base.readlink(hdl::MemoryFileHandle) = (checkopen(hdl); linktarget(hdl.fs, hdl.n
 function linktarget(fs::MemoryFilesystem, node::Node)
     target = @lock fs.lock live(node).inode.content
     target isa PosixPath || throw(SystemError("readlink", Libc.EINVAL))
-    String(target)
+    target
 end
 
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)

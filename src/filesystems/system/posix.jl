@@ -407,11 +407,11 @@ end
 
 Base.lstat(base::LocalBase, path::PlatformPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
-Base.symlink(target::AbstractString, base::LocalBase, path::PlatformPath) =
-    checked("symlink", path, @ccall symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
+Base.symlink(target::PlatformPath, base::LocalBase, path::PlatformPath) =
+    checked("symlink", path, @ccall symlinkat(target::Ptr{UInt8}, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
-Base.readlink(base::LocalBase, path::PlatformPath) = readlinkat(dirfd(base), path)
-Base.readlink(hdl::LocalFileHandle) = handlelink(dirfd(hdl))
+Base.readlink(base::LocalBase, path::PlatformPath) = PlatformPath(readlinkat(dirfd(base), path))
+Base.readlink(hdl::LocalFileHandle) = PlatformPath(handlelink(dirfd(hdl)))
 
 function readlinkat(dirfd::RawFD, name)
     target = Vector{UInt8}(undef, 256)

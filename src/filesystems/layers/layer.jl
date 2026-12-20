@@ -58,7 +58,7 @@ for f in (:stat, :lstat, :readlink, :open, :isreadable, :iswritable, :isexecutab
     @eval Base.$f(base::LayerBase, path::AbstractPath; kwargs...) = $f(inner(base), path; kwargs...)
 end
 
-Base.symlink(target::AbstractString, base::LayerBase, path::AbstractPath) = symlink(target, inner(base), path)
+Base.symlink(target::PlainPath, base::LayerBase, path::AbstractPath) = symlink(target, inner(base), path)
 
 for f in (:rename, :hardlink)
     @eval function Base.$f(base::LayerBase, path::AbstractPath, tobase::LayerBase, topath::AbstractPath; kwargs...)

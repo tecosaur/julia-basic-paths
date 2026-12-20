@@ -88,10 +88,38 @@ end
     @test ismount(mem) && !ismount(p"$mem/dir") && !ismount(p"$mem/missing")
     mktempdir() do tmp
         dir = parse(Paths.LocalFilepath, tmp)
-        symlink("/", p"$dir/link")
+        symlink(p"/", p"$dir/link")
         @test ismount(root(dir)) && !ismount(dir) && !ismount(p"$dir/missing") && !ismount(p"$dir/link")
     end
     Sys.islinux() && @test ismount(p"/proc")
+    Sys.islinux() && @test (top = handle(p"/"); found = ismount(p"$top/proc"); close(top); found)
+end
+
+@testset "what a link is made to point to" begin
+    fs, elsewhere = Paths.MemoryFilesystem(), Paths.MemoryFilesystem()
+    mem = Paths.root(fs)
+    write(p"$mem/file", "here")
+    @test symlink(P("file"), p"$mem/beside") == p"$mem/beside" && readlink(p"$mem/beside") == P("file")
+    @test readlink(symlink(p"$mem/file", p"$mem/absolute")) == P("/file") && read(p"$mem/absolute", String) == "here"
+    dir = handle(mem)
+    @test read(symlink(P("file"), p"$dir/within"), String) == "here"
+    close(dir)
+    mkdir(p"$mem/sub")
+    sub = handle(p"$mem/sub")
+    @test readlink(symlink(p"$mem/file", p"$sub/out")) == P("/file") && !ismount(p"$sub/out") && !ismount(p"$sub/missing")
+    @test_throws ArgumentError symlink(p"$(Paths.root(elsewhere))/file", p"$sub/other")
+    close(sub)
+    @test_throws ArgumentError symlink(p"$(Paths.root(elsewhere))/file", p"$mem/other")
+    @test_throws ArgumentError symlink(WindowsPath("file"), p"$mem/other")
+    @test_throws MethodError symlink("file", p"$mem/other")
+    @test !ispath(lstat(p"$mem/other"))
+    mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, tmp)
+        write(p"$dir/file", "here")
+        made = try symlink(p"file", p"$dir/beside"); symlink(p"$dir/file", p"$dir/absolute"); true catch; Sys.iswindows() || rethrow(); false end # on Windows, needs developer mode or privilege
+        made && @test read(p"$dir/beside", String) == read(p"$dir/absolute", String) == "here"
+        @test_throws ArgumentError symlink(p"$mem/file", p"$dir/other")
+    end
 end
 
 @testset "parent preserves segment structure" begin
@@ -472,7 +500,7 @@ end
     write(M("/a.txt"), "x")
     mkdir(M("/sub")); write(M("/sub/b.txt"), "yy")
     mkdir(M("/empty"))
-    symlink("/sub", M("/linkdir")); symlink("a.txt", M("/linkfile"))
+    symlink(P("/sub"), M("/linkdir")); symlink(P("a.txt"), M("/linkfile"))
     root = M("/")
     bname(e) = String(basename(e))
     leaves(x; kw...) = sort(mapreducepath(_ -> String[], e -> [bname(e)], vcat, x; kw...))
@@ -484,7 +512,7 @@ end
     @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, root) == 4
     @test mapreducepath(_ -> 1, +, root; ignore = e -> bname(e) == "sub") == 5
     @test leaves(root; ignore = e -> endswith(bname(e), ".txt")) == ["linkdir", "linkfile"]
-    symlink("/", M("/sub/back")) # a link to a directory that it is within
+    symlink(P("/"), M("/sub/back")) # a link to a directory that it is within
     @test mapreducepath(_ -> 1, +, root) == 8
     @test mapreducepath(_ -> 1, +, root; followlinks = true) == 10
     @test leaves(root; followlinks = true) == ["a.txt", "b.txt", "b.txt", "back", "back", "linkfile"]
@@ -568,7 +596,7 @@ end
     @test errno(() -> open(M("/sub"))) == Libc.EISDIR
     @test errno(() -> open(M("/nope"))) == Libc.ENOENT
     @test errno(() -> hardlink(M("/sub"), M("/sub2"))) == Libc.EPERM
-    symlink("/loop2", M("/loop1")); symlink("loop1", M("/loop2"))
+    symlink(P("/loop2"), M("/loop1")); symlink(P("loop1"), M("/loop2"))
     @test errno(() -> handle(M("/loop1"))) == Libc.ELOOP
     @test errno(() -> handle(M("/loop1/x"))) == Libc.ELOOP
     @test mapreducepath(_ -> 1, +, root) == 10
@@ -623,7 +651,7 @@ end
     rm(M("/d"))
     @test errno(() -> Paths.children(dir)) == Paths.ESTALE
     mkdir(M("/d"))
-    symlink("target", M("/d/link")); symlink("link", M("/d/chain")); symlink("/d/touched", M("/d/toucher"))
+    symlink(P("target"), M("/d/link")); symlink(P("link"), M("/d/chain")); symlink(P("/d/touched"), M("/d/toucher"))
     write(M("/d/chain"), "via")
     touch(M("/d/toucher"))
     @test read(M("/d/target"), String) == "via" && islink(M("/d/chain")) && isfile(M("/d/touched"))
@@ -700,7 +728,7 @@ Base.stat(::StubFilesystem, path::PosixPath) = stat(String(path))
         path, other, beneath = Paths.FilePath(fs, P("/a")), Paths.FilePath(fs, P("/b")), Paths.RelativePath(StubHandle(fs), P("a"))
         @test errno(() -> mkdir(path)) == errno(() -> touch(path)) == errno(() -> rm(path)) == expected
         @test errno(() -> Base.rename(path, other)) == errno(() -> mkdir(beneath)) == expected
-        @test errno(() -> symlink("a", other)) == errno(() -> hardlink(path, beneath)) == expected
+        @test errno(() -> symlink(P("a"), other)) == errno(() -> hardlink(path, beneath)) == expected
     end
     fs = StubFilesystem(false)
     @test lstat(Paths.FilePath(fs, P("/"))).inode == lstat(fs, P("/")).inode == stat("/").inode
@@ -763,14 +791,14 @@ end
     @test errno(() -> mkdir(p"$root/new")) == errno(() -> mkdir(src, P("new"))) == Libc.EOPNOTSUPP
     @test errno(() -> Base.rename(Paths.RelativePath(src, P("a.jl")), p"$root/b.jl")) == Libc.EOPNOTSUPP
     @test errno(() -> hardlink(p"$root/readme.md", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
-    @test errno(() -> symlink("a.jl", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
+    @test errno(() -> symlink(P("a.jl"), Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
     @test errno(() -> readlink(p"$root/readme.md")) == errno(() -> readlink(src, P("a.jl"))) == Libc.EOPNOTSUPP
 end
 
 @testset "predicates on paths" begin
     fs = Paths.MemoryFilesystem()
     M(s) = Paths.MemoryFilepath(fs, s)
-    mkdir(M("/d")); write(M("/d/f"), "abc"); symlink("d/f", M("/l")); symlink("nowhere", M("/dangling"))
+    mkdir(M("/d")); write(M("/d/f"), "abc"); symlink(P("d/f"), M("/l")); symlink(P("nowhere"), M("/dangling"))
     @test isdir(M("/d")) && !isfile(M("/d")) && ispath(M("/d")) && !islink(M("/d"))
     @test isfile(M("/d/f")) && !isdir(M("/d/f")) && filesize(M("/d/f")) == 3
     @test islink(M("/l")) && isfile(M("/l")) && !islink(M("/d/f"))
@@ -808,13 +836,13 @@ end
         @test isfile(stat(at("d", "t"))) && iszero(stat(at("d", "t")).size)
         touch(at("d", "f.txt"))
         @test read(at("d", "f.txt"), String) == "one"
-        symlink("f.txt", beneath("link"))
+        symlink(P("f.txt"), beneath("link"))
         @test islink(lstat(at("d", "link"))) && read(at("d", "link"), String) == "one"
-        @test readlink(at("d", "link")) == readlink(beneath("link")) == "f.txt"
+        @test readlink(at("d", "link")) == readlink(beneath("link")) == P("f.txt")
         @test errno(() -> readlink(at("d", "f.txt"))) == Libc.EINVAL
         @test errno(() -> readlink(at("missing"))) == Libc.ENOENT
         link, followed = handle(at("d", "link"); follow = false), handle(at("d", "link"))
-        @test islink(stat(link)) && readlink(link) == "f.txt" && isfile(stat(followed)) && read(followed, String) == "one"
+        @test islink(stat(link)) && readlink(link) == P("f.txt") && isfile(stat(followed)) && read(followed, String) == "one"
         @test errno(() -> open(link)) == Libc.ELOOP && isnothing(Paths.children(link))
         @test isfile(stat(handle(dir, P("f.txt"); follow = false)))
         foreach(close, (link, followed))
@@ -841,7 +869,7 @@ end
         @test !ispath(stat(dir, P("empty")))
         close(dir)
         @test_throws ArgumentError mkdir(beneath("closed"))
-        symlink("d", at("dlink"))
+        symlink(P("d"), at("dlink"))
         rm(at("dlink"))
         @test isdir(stat(at("d")))
         @test rm(at("d"); recursive = true) == at("d")
@@ -868,10 +896,10 @@ end
         away(parts...) = joinpath(elsewhere, P(join(parts, '/')))
         mkdir(at("d")); write(at("d", "f.txt"), "one")
         mkdir(at("d", "inner")); write(at("d", "inner", "deep.txt"), "x")
-        symlink("f.txt", at("d", "link")); symlink("nowhere", at("d", "dangling"))
+        symlink(P("f.txt"), at("d", "link")); symlink(P("nowhere"), at("d", "dangling"))
         @test cp(at("d"), at("copy")) == at("copy")
         @test read(at("copy", "f.txt"), String) == "one" && read(at("copy", "inner", "deep.txt"), String) == "x"
-        @test readlink(at("copy", "link")) == "f.txt" && readlink(at("copy", "dangling")) == "nowhere"
+        @test readlink(at("copy", "link")) == P("f.txt") && readlink(at("copy", "dangling")) == P("nowhere")
         write(at("copy", "f.txt"), "changed")
         @test read(at("d", "f.txt"), String) == "one"
         @test_throws ArgumentError cp(at("d"), at("copy"))
@@ -899,7 +927,7 @@ end
         @test !ispath(at("moved")) && read(at("copy", "f.txt"), String) == "one"
         @test errno(() -> mv(at("missing"), at("x"))) == Libc.ENOENT
         @test cp(at("d"), away("across")) == away("across")
-        @test read(away("across", "inner", "deep.txt"), String) == "x" && readlink(away("across", "link")) == "f.txt"
+        @test read(away("across", "inner", "deep.txt"), String) == "x" && readlink(away("across", "link")) == P("f.txt")
         @test mv(at("copy"), away("taken")) == away("taken")
         @test !ispath(at("copy")) && read(away("taken", "link"), String) == "one"
         @test_throws ArgumentError mv(at("d"), away("taken"))
@@ -932,12 +960,12 @@ end
 @testset "a read-only layer" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     function exercise(source)
-        write(p"$source/f.txt", "one"); mkdir(p"$source/d"); write(p"$source/d/deep.txt", "x"); symlink("f.txt", p"$source/link")
+        write(p"$source/f.txt", "one"); mkdir(p"$source/d"); write(p"$source/d/deep.txt", "x"); symlink(P("f.txt"), p"$source/link")
         fs = Paths.ReadOnlyFilesystem(Paths.filesystem(source))
         root = Paths.FilePath(fs, convert(P, source))
         @test isreadonly(fs) && root isa Path && Paths.filesystem(root) === fs
         @test read(p"$root/f.txt", String) == read(p"$root/link", String) == "one"
-        @test isdir(p"$root/d") && islink(p"$root/link") && readlink(p"$root/link") == "f.txt" && filesize(p"$root/f.txt") == 3
+        @test isdir(p"$root/d") && islink(p"$root/link") && readlink(p"$root/link") == P("f.txt") && filesize(p"$root/f.txt") == 3
         @test sort(map(e -> String(basename(e)), Paths.children(root))) == ["d", "f.txt", "link"]
         @test mapreducepath(_ -> 1, +, root) == 5
         dir = handle(p"$root/d")
@@ -951,7 +979,7 @@ end
         @test errno(() -> mkdir(p"$root/new")) == errno(() -> mkdir(dir, P("new"))) == Libc.EROFS
         @test errno(() -> touch(p"$root/f.txt")) == errno(() -> rm(p"$root/f.txt")) == Libc.EROFS
         @test errno(() -> Base.rename(p"$root/f.txt", p"$root/g.txt")) == errno(() -> hardlink(p"$root/f.txt", p"$root/g.txt")) == Libc.EROFS
-        @test errno(() -> symlink("f.txt", p"$root/l2")) == errno(() -> write(p"$root/f.txt", "two")) == Libc.EROFS
+        @test errno(() -> symlink(P("f.txt"), p"$root/l2")) == errno(() -> write(p"$root/f.txt", "two")) == Libc.EROFS
         @test errno(() -> open(p"$root/f.txt"; append = true)) == Libc.EROFS
         @test errno(() -> open(handle(p"$root/f.txt"); write = true)) == errno(() -> handle(p"$root/f.txt"; write = true)) == Libc.EROFS
         @test errno(() -> cp(p"$source/f.txt", p"$root/copy")) == Libc.EROFS
@@ -960,7 +988,7 @@ end
         @test !isopen(dir) && read(p"$source/f.txt", String) == "one" && !ispath(p"$source/new")
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         cp(p"$root/d", p"$mem/d"); cp(root, p"$mem/all")
-        @test read(p"$mem/d/deep.txt", String) == "x" && readlink(p"$mem/all/link") == "f.txt"
+        @test read(p"$mem/d/deep.txt", String) == "x" && readlink(p"$mem/all/link") == P("f.txt")
     end
     exercise(Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/"))
     POSIX && mktempdir() do d
@@ -974,14 +1002,14 @@ end
         mkdir(p"$outside/jail"); write(p"$outside/secret.txt", "secret")
         mkdir(p"$outside/jail/sub"); write(p"$outside/jail/file.txt", "inside"); write(p"$outside/jail/sub/inner.txt", "inner")
         mkdir(p"$outside/jail/etc"); write(p"$outside/jail/etc/passwd", "jailed")
-        symlink("../..", p"$outside/jail/sub/up"); symlink("/etc", p"$outside/jail/abs"); symlink("../secret.txt", p"$outside/jail/escape")
-        symlink("escape", p"$outside/jail/chain"); symlink("sub/inner.txt", p"$outside/jail/fine"); symlink("loop", p"$outside/jail/loop")
-        symlink("/sub/new.txt", p"$outside/jail/tonew")
+        symlink(P("../.."), p"$outside/jail/sub/up"); symlink(P("/etc"), p"$outside/jail/abs"); symlink(P("../secret.txt"), p"$outside/jail/escape")
+        symlink(P("escape"), p"$outside/jail/chain"); symlink(P("sub/inner.txt"), p"$outside/jail/fine"); symlink(P("loop"), p"$outside/jail/loop")
+        symlink(P("/sub/new.txt"), p"$outside/jail/tonew")
         fs = Paths.JailedFilesystem(p"$outside/jail")
         J(s) = Paths.FilePath(fs, P(s))
         @test J("/") isa Path && isdir(J("/")) && isdir(handle(J("/")))
         @test read(J("/file.txt"), String) == read(J("/sub/../file.txt"), String) == "inside"
-        @test read(J("/fine"), String) == "inner" && islink(J("/fine")) && readlink(J("/fine")) == "sub/inner.txt"
+        @test read(J("/fine"), String) == "inner" && islink(J("/fine")) && readlink(J("/fine")) == P("sub/inner.txt")
         @test read(J("/abs/passwd"), String) == "jailed" && isdir(J("/abs"))
         @test errno(() -> read(J("/escape"))) == errno(() -> read(J("/chain"))) == Libc.ENOENT
         @test islink(J("/escape")) && !ispath(J("/escape")) && !isfile(J("/secret.txt"))
@@ -1007,14 +1035,14 @@ end
         @test read(p"$outside/jail/sub/new.txt", String) == "via link" && islink(J("/tonew"))
         write(J("/escape"), "not the secret")
         @test read(p"$outside/jail/secret.txt", String) == "not the secret" && read(p"$outside/secret.txt", String) == "secret"
-        symlink("../file.txt", J("/made/link")); hardlink(J("/file.txt"), J("/made/hard")); Base.rename(J("/written.txt"), J("/made/moved.txt"))
+        symlink(P("../file.txt"), J("/made/link")); hardlink(J("/file.txt"), J("/made/hard")); Base.rename(J("/written.txt"), J("/made/moved.txt"))
         @test read(J("/made/link"), String) == read(J("/made/hard"), String) == "inside" && read(J("/made/moved.txt"), String) == "w"
         rm(J("/escape")); rm(J("/made"); recursive = true)
         @test !islink(J("/escape")) && !ispath(J("/made")) && read(p"$outside/secret.txt", String) == "secret"
         @test errno(() -> rm(J("/"))) == Libc.EBUSY && errno(() -> mkdir(J("/sub/up"))) == Libc.EEXIST
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         cp(J("/sub"), p"$mem/sub"); cp(p"$mem/sub", J("/copied"))
-        @test read(p"$outside/jail/copied/inner.txt", String) == "inner" && readlink(J("/copied/up")) == "../.."
+        @test read(p"$outside/jail/copied/inner.txt", String) == "inner" && readlink(J("/copied/up")) == P("../..")
         @test sort(map(e -> String(basename(e)), Paths.children(outside))) == ["jail", "secret.txt"]
         close(sub)
     end
@@ -1047,7 +1075,7 @@ end
         for (name, content) in files
             path = Paths.MemoryFilepath(fs, name)
             ensure(parent(path))
-            if content isa Symbol symlink(String(content), path) else write(path, content) end
+            if content isa Symbol symlink(P(String(content)), path) else write(path, content) end
         end
         fs
     end
@@ -1060,7 +1088,7 @@ end
     @test names(M("/")) == ["a.txt", "b.txt", "clash", "deep", "dir", "link", "only-upper"]
     @test names(M("/dir")) == ["sub", "x", "y"] && read(M("/dir/x"), String) == "ux" && read(M("/dir/sub/z"), String) == "z"
     @test read(M("/link/y"), String) == "ly" && names(M("/link")) == names(M("/dir")) && islink(M("/link")) && isdir(M("/link"))
-    @test read(M("/deep/abs"), String) == "ly" && readlink(M("/deep/abs")) == "/dir/y" && read(M("/dir/../dir/sub/../y"), String) == "ly"
+    @test read(M("/deep/abs"), String) == "ly" && readlink(M("/deep/abs")) == P("/dir/y") && read(M("/dir/../dir/sub/../y"), String) == "ly"
     @test isfile(M("/clash")) && !ispath(M("/clash/inner")) && errno(() -> read(M("/clash/inner"))) == Libc.ENOTDIR
     @test !ispath(stat(M("/nope"))) && !ispath(stat(M("/nope/deeper")))
     @test errno(() -> write(M("/new"), "x")) == errno(() -> mkdir(M("/newdir"))) == errno(() -> rm(M("/a.txt"))) == Libc.EROFS
@@ -1098,9 +1126,9 @@ end
         @test read(C("/moved/inner"), String) == "hidden" && !ispath(C("/clash")) && isdir(B("/clash"))
         Base.rename(C("/moved"), C("/moved2"))
         @test names(C("/moved2")) == ["inner"] && !ispath(C("/moved"))
-        symlink("renamed.txt", C("/sym")); hardlink(C("/b.txt"), C("/hard")); touch(C("/touched")); mkdir(C("/moved2/made"))
+        symlink(P("renamed.txt"), C("/sym")); hardlink(C("/b.txt"), C("/hard")); touch(C("/touched")); mkdir(C("/moved2/made"))
         @test read(C("/sym"), String) == "lower more" && read(C("/hard"), String) == "again" && isfile(C("/touched")) && isdir(C("/moved2/made"))
-        @test errno(() -> mkdir(C("/dir"))) == errno(() -> symlink("x", C("/sym"))) == Libc.EEXIST
+        @test errno(() -> mkdir(C("/dir"))) == errno(() -> symlink(P("x"), C("/sym"))) == Libc.EEXIST
         @test errno(() -> mkdir(C("/absent/dir"))) == errno(() -> write(C("/absent/file"), "x")) == Libc.ENOENT
         @test errno(() -> rm(C("/"))) == Libc.EBUSY
         @test names(C("/")) == ["b.txt", "dir", "hard", "moved2", "new.txt", "renamed.txt", "sym", "touched"]
@@ -1156,7 +1184,7 @@ isnothing(Sys.which("tar")) || @testset "tar archives" begin
         @test setdiff(names(T("/")), ["a-directory-with-quite-a-long-name"]) == ["abs", "d", "empty", "hard.txt", "run.sh", "short", "top.txt"]
         @test read(T("/top.txt"), String) == read(T("/hard.txt"), String) == read(T("/d/up"), String) == "top"
         @test read(T("/d/e/deep.bin")) == read(T("/short/deep.bin")) == read(T("/abs")) == 0x00:0xff
-        @test isdir(T("/d/e")) && isdir(T("/short")) && islink(T("/short")) && readlink(T("/short")) == "d/e" && names(T("/short")) == ["deep.bin"]
+        @test isdir(T("/d/e")) && isdir(T("/short")) && islink(T("/short")) && readlink(T("/short")) == P("d/e") && names(T("/short")) == ["deep.bin"]
         @test isempty(names(T("/empty"))) && isnothing(Paths.children(T("/top.txt"))) && filesize(T("/d/e/deep.bin")) == 256
         @test (Sys.iswindows() || filemode(T("/run.sh")) & 0o777 == 0o755) && isfile(T("/run.sh")) && mtime(T("/top.txt")) > 1.0e9 # Windows has no executable bit to archive
         format == "ustar" || @test read(T("/" * long), String) == "long"
@@ -1165,7 +1193,7 @@ isnothing(Sys.which("tar")) || @testset "tar archives" begin
         @test mapreducepath(_ -> 0, e -> if isfile(e) filesize(e) else 0 end, +, T("/")) >= 3 + 3 + 256 + 9
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         cp(T("/d"), p"$mem/d")
-        @test read(p"$mem/d/e/deep.bin") == 0x00:0xff && readlink(p"$mem/d/up") == "../top.txt"
+        @test read(p"$mem/d/e/deep.bin") == 0x00:0xff && readlink(p"$mem/d/up") == P("../top.txt")
     end
     layers = map((
         tree -> (write(joinpath(tree, "a"), "1"); write(joinpath(tree, "b"), "1"); mkdir(joinpath(tree, "dir")); write(joinpath(tree, "dir", "x"), "1")),
@@ -1252,14 +1280,14 @@ end
     names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
     mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     mkdir(p"$mem/src"); mkdir(p"$mem/src/deep"); write(p"$mem/src/a.jl", "same"); write(p"$mem/src/deep/b.jl", "same"); write(p"$mem/readme", "read me")
-    write(p"$mem/run", "#!"); chmod(p"$mem/run", 0o755); symlink("src/deep", p"$mem/short"); symlink("../a.jl", p"$mem/src/deep/up"); mkdir(p"$mem/other"); write(p"$mem/other/c", "c")
+    write(p"$mem/run", "#!"); chmod(p"$mem/run", 0o755); symlink(P("src/deep"), p"$mem/short"); symlink(P("../a.jl"), p"$mem/src/deep/up"); mkdir(p"$mem/other"); write(p"$mem/other/c", "c")
     store = Paths.ObjectStore()
     fs = Paths.SnapshotFilesystem(store, mem)
     S(s) = Paths.FilePath(fs, P(s))
     @test isreadonly(fs) && isdir(S("/")) && names(S("/")) == ["other", "readme", "run", "short", "src"] && length(store.blobs) == 6
     @test read(S("/src/a.jl"), String) == read(S("/short/b.jl"), String) == read(S("/src/deep/up"), String) == read(S("/src/deep/../a.jl"), String) == "same"
     @test handle(S("/src/a.jl")) === handle(S("/src/deep/b.jl")) && handle(S("/src/a.jl")) isa Paths.ObjectHandle
-    @test islink(S("/short")) && readlink(S("/short")) == "src/deep" && isdir(S("/short")) && names(S("/short")) == ["b.jl", "up"]
+    @test islink(S("/short")) && readlink(S("/short")) == P("src/deep") && isdir(S("/short")) && names(S("/short")) == ["b.jl", "up"]
     @test filemode(S("/run")) & 0o777 == 0o755 && filemode(S("/readme")) & 0o777 == 0o644 && mtime(S("/readme")) == 0 && filesize(S("/readme")) == 7
     deep = handle(S("/src/deep"))
     @test read(Paths.RelativePath(deep, P("b.jl")), String) == "same" && errno(() -> read(Paths.RelativePath(deep, P("../a.jl")))) == Libc.EXDEV
@@ -1273,7 +1301,7 @@ end
     @test handle(Paths.FilePath(later, P("/src"))).id == handle(S("/src")).id && later.root != fs.root && length(store.blobs) == 7
     out = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     cp(S("/src"), p"$out/src")
-    @test read(p"$out/src/deep/b.jl", String) == "same" && readlink(p"$out/src/deep/up") == "../a.jl"
+    @test read(p"$out/src/deep/b.jl", String) == "same" && readlink(p"$out/src/deep/up") == P("../a.jl")
 end
 
 @testset "what an operation costs in calls" begin
@@ -1361,7 +1389,7 @@ Base.rm(base::Paths.LayerBase{<:PlainRemovals}, path::Paths.AbstractPath) = rm(P
     errno(f) = try f(); 0 catch e; e.errnum end
     function exercise(root)
         @test mkpath(p"$root/a/b/c") == p"$root/a/b/c" && isdir(p"$root/a/b/c") && mkpath(p"$root/a/b") == p"$root/a/b"
-        write(p"$root/a/file", "x"); write(p"$root/a/b/c/deep", "y"); symlink("b", p"$root/a/link")
+        write(p"$root/a/file", "x"); write(p"$root/a/b/c/deep", "y"); symlink(P("b"), p"$root/a/link")
         @test errno(() -> mkpath(p"$root/a/file/under")) in (Libc.ENOTDIR, Libc.EEXIST)
         @test readdir(p"$root/a") == ["b", "file", "link"] && readdir(p"$root/a/link") == ["c"] && isempty(readdir(p"$root/a/file"))
         dir = handle(p"$root/a")
@@ -1599,8 +1627,8 @@ Sys.iswindows() && @testset "windows mutation, metadata and links" begin
         @test !iswritable(W("moved"))
         chmod(W("moved"), 0o644)
         @test iswritable(W("moved")) && truncate(W("dir\\f.txt"), 2) == W("dir\\f.txt") && read(W("dir\\f.txt"), String) == "on"
-        linked = try symlink("dir\\f.txt", W("link")); true catch; false end # needs developer mode, or privilege
-        linked && @test islink(W("link")) && readlink(W("link")) == "dir\\f.txt" && read(W("link"), String) == "on"
+        linked = try symlink(WindowsPath("dir\\f.txt"), W("link")); true catch; false end # needs developer mode, or privilege
+        linked && @test islink(W("link")) && readlink(W("link")) == WindowsPath("dir\\f.txt") && read(W("link"), String) == "on"
         close(dir)
         @test_throws SystemError rm(W("dir"))
         @test rm(W("dir"); recursive = true) == W("dir") && !ispath(W("dir"))

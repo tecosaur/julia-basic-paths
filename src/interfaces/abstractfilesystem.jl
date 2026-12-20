@@ -137,7 +137,7 @@ each also of a handle itself, as `chmod(handle, mode)`.
 ```julia
 lstat(base, path) :: StatStruct # of a symbolic link, not its target
 symlink(target, base, path)
-readlink(base, path) :: String
+readlink(base, path) :: typeof(target)
 hardlink(base, path, tobase, topath)
 ```
 
@@ -366,7 +366,7 @@ Base.lstat(base::FilesystemBase, path::AbstractPath) = stat(base, path)
 Base.lstat(hdl::AbstractFileHandle) = stat(hdl)
 Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
 
-Base.symlink(::AbstractString, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
+Base.symlink(::AbstractPath, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
 Base.readlink(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
 Base.readlink(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
 Base.hardlink(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", base, path)

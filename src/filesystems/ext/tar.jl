@@ -132,7 +132,7 @@ function Base.lstat(archive::TarArchive, path::PosixPath)
 end
 
 Base.stat(archive::TarArchive, path::PosixPath) = lstat(archive, path)
-Base.readlink(archive::TarArchive, path::PosixPath) = member(archive, path).link
+Base.readlink(archive::TarArchive, path::PosixPath) = PosixPath(member(archive, path).link)
 
 function children(archive::TarArchive, path::PosixPath)
     names = get(archive.listing, memberkey(String(path)), nothing)

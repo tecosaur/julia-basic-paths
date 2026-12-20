@@ -48,7 +48,7 @@ named(name) = [codeunits(name); 0x00]
     F = Paths.FUSE
     mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     write(p"$mem/f.txt", "hello world"); mkdir(p"$mem/d"); write(p"$mem/d/deep.txt", "x")
-    symlink("f.txt", p"$mem/link"); hardlink(p"$mem/f.txt", p"$mem/hard")
+    symlink(P("f.txt"), p"$mem/link"); hardlink(p"$mem/f.txt", p"$mem/hard")
     connected(mem) do kernel, mount
         err, data = ask(kernel, 26, 0, record(UInt32(7), UInt32(45), UInt32(131072), typemax(UInt32), zeros(UInt32, 12)))
         init = F.load(F.InitOut, data)
@@ -143,7 +143,7 @@ end
             @test first(changed) == 0 && (attr.mode, attr.size, attr.mtime) == (0o100600, 2, 1234) && mtime(p"$root/dir/file") == 1234
             @test first(setattr(file, 16 | 32 | 128 | 256)) == 0 && mtime(p"$root/dir/file") > 1.0e9
             linked = ask(kernel, 6, 1, [named("link"); named("dir/file")])
-            @test first(linked) == 0 && entry(linked).attr.mode & 0o170000 == 0o120000 && readlink(p"$root/link") == "dir/file"
+            @test first(linked) == 0 && entry(linked).attr.mode & 0o170000 == 0o120000 && readlink(p"$root/link") == P("dir/file")
             node = ask(kernel, 8, 1, record(UInt32(0o100644), UInt32(0), UInt32(0o022), UInt32(0), named("node")))
             @test first(node) == 0 && isfile(p"$root/node") && filemode(p"$root/node") & 0o777 == 0o644
             @test first(ask(kernel, 8, 1, record(UInt32(0o010644), UInt32(0), UInt32(0), UInt32(0), named("fifo")))) == Libc.EPERM
@@ -194,7 +194,7 @@ if mountable()
     @testset "a read-only mount" begin
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         write(p"$mem/f.txt", "one"); mkdir(p"$mem/d"); write(p"$mem/d/deep.txt", "x" ^ 300_000)
-        symlink("f.txt", p"$mem/link"); symlink("/d", p"$mem/dlink"); hardlink(p"$mem/f.txt", p"$mem/hard")
+        symlink(P("f.txt"), p"$mem/link"); symlink(P("/d"), p"$mem/dlink"); hardlink(p"$mem/f.txt", p"$mem/hard")
         mounted(mem) do at
             @test output(`cat $at/f.txt`) == output(`cat $at/link`) == "one"
             @test split(output(`ls $at`)) == ["d", "dlink", "f.txt", "hard", "link"]
@@ -224,7 +224,7 @@ if mountable()
         mounted(mem) do at
             sh(script) = success(pipeline(`sh -c $script`; stdout = devnull, stderr = devnull))
             @test sh("cd $at && mkdir -p a/b && echo one > a/b/f && echo two >> a/b/f && cp a/b/f g && ln -s g l")
-            @test read(p"$mem/a/b/f", String) == "one\ntwo\n" && read(p"$mem/g", String) == "one\ntwo\n" && readlink(p"$mem/l") == "g"
+            @test read(p"$mem/a/b/f", String) == "one\ntwo\n" && read(p"$mem/g", String) == "one\ntwo\n" && readlink(p"$mem/l") == P("g")
             @test sh("cd $at && mv g a/moved && chmod 600 a/moved && truncate -s 3 a/moved && touch -d @1234 a/moved")
             @test read(p"$mem/a/moved", String) == "one" && filemode(p"$mem/a/moved") & 0o777 == 0o600 && mtime(p"$mem/a/moved") == 1234
             @test output(`cat $at/a/moved`) == "one" && !sh("cd $at && rmdir a") && !sh("cd $at && set -C && echo x > a/moved")

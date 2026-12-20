@@ -455,7 +455,7 @@ end
 
 getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(stat(node(mount, id).handle), id))
 
-readtarget(mount::Mount, id::UInt64, body) = readlink(node(mount, id).handle)
+readtarget(mount::Mount, id::UInt64, body) = String(readlink(node(mount, id).handle))
 
 const O_ACCMODE, O_WRONLY, O_EXCL, O_TRUNC, O_APPEND = 0x3, 0x1, 0x80, 0x200, 0x400
 
@@ -532,7 +532,7 @@ statfs(::Mount, ::UInt64, body) = StatfsOut(0, 0, 0, 0, 0, 4096, NAME_MAX, 4096,
 
 function names(mount::Mount{H, P}, body::AbstractVector{UInt8}) where {H, P}
     first, second = split(String(body[1:findlast(iszero, body) - 1]), '\0')
-    P(String(first)), String(second)
+    P(String(first)), P(String(second))
 end
 
 function makedirectory(mount::Mount, parent::UInt64, body)
@@ -576,10 +576,10 @@ removedirectory(mount::Mount, parent::UInt64, body) = remove(mount, parent, body
 
 const RENAME_NOREPLACE = UInt32(1)
 
-function move(mount::Mount{H, P}, parent::UInt64, to::UInt64, body, flags::UInt32) where {H, P}
+function move(mount::Mount, parent::UInt64, to::UInt64, body, flags::UInt32)
     iszero(flags & ~RENAME_NOREPLACE) || throw(SystemError("rename", Libc.EINVAL))
     from, toname = names(mount, body)
-    Base.rename(node(mount, parent).handle, from, node(mount, to).handle, P(toname); replace = iszero(flags))
+    Base.rename(node(mount, parent).handle, from, node(mount, to).handle, toname; replace = iszero(flags))
 end
 
 rename(mount::Mount, parent::UInt64, body) = move(mount, parent, peel(UInt64, body)..., UInt32(0))

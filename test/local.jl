@@ -14,12 +14,12 @@
                 @test narrowed(getfield(ours, field)) == narrowed(getfield(theirs, field))
             end
         end
-        @test islink(lstat(at("link"))) && readlink(at("link")) == "f" && read(at("link"), String) == "hello"
+        @test islink(lstat(at("link"))) && readlink(at("link")) == P("f") && read(at("link"), String) == "hello"
         hdl = handle(at("f"))
         @test stat(hdl).size == 5 && stat(hdl).inode == stat(joinpath(d, "f")).inode && read(hdl, String) == "hello"
         @test (endswith(sprint(show, hdl), "/f\")") || endswith(sprint(show, hdl), "/hard\")")) && isreadable(hdl) && isreadable(at("f")) && !isexecutable(at("f"))
         link = handle(at("link"); follow = false)
-        @test islink(stat(link)) && readlink(link) == "f"
+        @test islink(stat(link)) && readlink(link) == P("f")
         @test sort([String(basename(e)) for e in Paths.children(root)]) == ["dir", "f", "hard", "link"]
         kinds = Dict(String(basename(e)) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(root))
         @test kinds["dir"] == (true, false, false) && kinds["link"] == (false, true, true) && kinds["f"] == (false, false, true)
@@ -28,7 +28,7 @@
         write(Paths.RelativePath(dir, P("inner")), "x"); mkdir(dir, P("sub")); touch(Paths.RelativePath(dir, P("sub/t")))
         @test readdir(at("dir")) == ["inner", "sub"] && isfile(at("dir/sub/t")) && read(Paths.RelativePath(dir, P("../f")), String) == "hello"
         @test errno(() -> mkdir(at("dir"))) == Libc.EEXIST && errno(() -> rm(at("dir"))) == Libc.ENOTEMPTY && !ispath(stat(at("nope")))
-        Base.rename(at("dir/inner"), at("moved")); hardlink(at("moved"), at("dir/again")); symlink("../moved", at("dir/up"))
+        Base.rename(at("dir/inner"), at("moved")); hardlink(at("moved"), at("dir/again")); symlink(P("../moved"), at("dir/up"))
         @test read(at("dir/up"), String) == "x" && stat(at("moved")).nlink == 2
         noreplace = errno(() -> Base.rename(at("moved"), at("f"); replace = false))
         @test noreplace in (Libc.EEXIST, Libc.EOPNOTSUPP)
@@ -38,7 +38,7 @@
         truncate(at("f"), 2)
         @test read(joinpath(d, "f"), String) == "he"
         write(at("script"), "#!/bin/sh"); chmod(at("script"), 0o755); cp(at("script"), at("copy")); cp(at("dir"), at("tree")); mv(at("tree"), at("tree2"))
-        @test read(at("copy"), String) == "#!/bin/sh" && isexecutable(at("copy")) && readlink(at("tree2/up")) == "../moved" && !ispath(at("tree"))
+        @test read(at("copy"), String) == "#!/bin/sh" && isexecutable(at("copy")) && readlink(at("tree2/up")) == P("../moved") && !ispath(at("tree"))
         mkpath(at("a/b/c")); rm(at("a"); recursive = true)
         @test !ispath(at("a"))
         jail = Paths.JailedFilesystem(at("dir"))

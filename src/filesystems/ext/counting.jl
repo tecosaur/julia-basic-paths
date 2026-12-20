@@ -38,7 +38,7 @@ for f in (:children, :(Base.stat), :(Base.open))
     end
 end
 
-function Base.symlink(target::AbstractString, base::CountingBase, path::AbstractPath)
+function Base.symlink(target::PlainPath, base::CountingBase, path::AbstractPath)
     tally!(base, :symlink)
-    @invoke symlink(target::AbstractString, base::LayerBase, path::AbstractPath)
+    @invoke symlink(target::PlainPath, base::LayerBase, path::AbstractPath)
 end

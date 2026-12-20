@@ -137,7 +137,7 @@ end
 
 # Links
 
-function Base.symlink(target::AbstractString, fs::CopyOnWriteFilesystem, path::PlainPath)
+function Base.symlink(target::PlainPath, fs::CopyOnWriteFilesystem, path::PlainPath)
     resolved = canonical(fs, path, false)
     isnothing(entry(fs, resolved)) || throw(SystemError(string(path), Libc.EEXIST))
     vacant(fs, resolved)

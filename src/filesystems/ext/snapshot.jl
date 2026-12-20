@@ -56,7 +56,7 @@ filesystem(hdl::ObjectHandle) = hdl.fs
 function record!(store::ObjectStore, path::ActualPath)
     st = lstat(path)
     if islink(st)
-        TreeEntry(basename(path), S_IFLNK | 0o777, keep!(store.blobs, Vector{UInt8}(readlink(path))))
+        TreeEntry(basename(path), S_IFLNK | 0o777, keep!(store.blobs, Vector{UInt8}(String(readlink(path)))))
     elseif isdir(st)
         entries = sort!([record!(store, joinpath(path, typeof(path.path)(String(basename(child))))) for child in children(path)]; by = entry -> entry.name)
         TreeEntry(basename(path), S_IFDIR | 0o755, keep!(store.trees, entries))
@@ -132,7 +132,7 @@ end
 
 function Base.readlink(hdl::ObjectHandle)
     islink(hdl) || throw(SystemError("readlink", Libc.EINVAL))
-    String(copy(hdl.fs.store.blobs[hdl.id]))
+    PosixPath(String(copy(hdl.fs.store.blobs[hdl.id])))
 end
 
 function children(hdl::ObjectHandle)
