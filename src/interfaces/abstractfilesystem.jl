@@ -394,6 +394,15 @@ const Path = AbstractResolvable{<:AbstractFileHandle}
 Base.read(path::Path) = open(read, path)
 Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)
 
+for f in (:readline, :readlines, :countlines)
+    @eval Base.$f(path::Path; kwargs...) = open(io -> $f(io; kwargs...), path)
+end
+
+function Base.eachline(path::Path; keep::Bool = false)
+    io = open(path)
+    Base.EachLine(io; ondone = () -> close(io), keep)
+end
+
 # Path: mapreduce
 
 struct MapReducer{BF, LF, MF, RF, IF}

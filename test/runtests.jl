@@ -1312,6 +1312,25 @@ end
     end
 end
 
+@testset "reading a file by its lines" begin
+    mem = Paths.root(Paths.MemoryFilesystem())
+    write(p"$mem/poem", "to be\nor not\n")
+    dir = handle(mem)
+    for file in (p"$mem/poem", p"$dir/poem", handle(p"$mem/poem"))
+        @test collect(eachline(file)) == readlines(file) == ["to be", "or not"] && countlines(file) == 2 && readline(file) == "to be"
+        @test readlines(file; keep = true) == ["to be\n", "or not\n"] && first(eachline(file; keep = true)) == "to be\n"
+    end
+    @test_throws SystemError eachline(p"$mem/missing")
+    mktempdir() do tmp
+        local dir = parse(Paths.LocalFilepath, tmp)
+        write(p"$dir/poem", "to be\nor not\n")
+        descriptors() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
+        before = descriptors()
+        @test collect(eachline(p"$dir/poem")) == ["to be", "or not"] && countlines(p"$dir/poem") == 2
+        @test descriptors() == before
+    end
+end
+
 @testset "the same file, by its handles" begin
     mem = Paths.root(Paths.MemoryFilesystem())
     write(p"$mem/a", "x"); write(p"$mem/b", "x"); hardlink(p"$mem/a", p"$mem/again"); symlink(P("a"), p"$mem/link")
