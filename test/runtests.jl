@@ -668,8 +668,8 @@ end
     mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
     errno(f) = try f(); 0 catch e; e.errnum end
     mktempdir() do tmp
-        for root in (mem, parse(Paths.LocalFilepath, tmp), Paths.FilePath(Paths.ReadOnlyFilesystem(mem.fs), P("/")), Paths.FilePath(Paths.JailedFilesystem(parse(Paths.LocalFilepath, tmp)), P("/")),
-                     Paths.FilePath(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()), P("/")))
+        for root in (mem, parse(Paths.LocalFilepath, tmp), Paths.root(Paths.ReadOnlyFilesystem(mem.fs)), Paths.root(Paths.JailedFilesystem(parse(Paths.LocalFilepath, tmp))),
+                     Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))
             isfile(p"$root/file") || write(p"$root/file", "here")
             for path in (p"$root/missing", p"$root/missing/deeper", p"$root/file/beneath")
                 @test !ispath(stat(path)) && !ispath(lstat(path)) && iszero(filesize(stat(path)))
