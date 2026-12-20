@@ -28,6 +28,7 @@ struct FilePath{F <: AbstractFilesystem, P <: PlainPath{Unhandleable}, H <: Abst
 end
 
 filesystem(path::FilePath) = path.fs
+root(fs::AbstractFilesystem) = FilePath(fs, parse(pathtype(fs), "/"))
 pathtype(::FilePath{<:Any, P}) where {P} = P
 pathtype(::RelativePath{<:Any, P}) where {P} = P
 genericpath(path::FilePath) = genericpath(path.path)

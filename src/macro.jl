@@ -210,7 +210,7 @@ whichever kind, a handle or a path relative to one, the root of `value` when it
 is a filesystem, and otherwise a `LocalFilepath`.
 """
 leading(base::Union{PlainPath, AbstractFileHandle, RelativePath}, ::String) = base
-leading(fs::AbstractFilesystem, ::String) = FilePath(fs, parse(pathtype(fs), "/"))
+leading(fs::AbstractFilesystem, ::String) = root(fs)
 leading(value, name::String) = LocalFilepath(component(PlatformPath, value, name))
 
 """

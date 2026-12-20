@@ -222,7 +222,8 @@ end
 
 @testset "literals that begin with a filesystem" begin
     fs, name = Paths.MemoryFilesystem(), "notes"
-    @test p"$fs" === Paths.FilePath(fs, P("/")) && p"$fs/" === p"$fs"
+    @test root(fs) === Paths.FilePath(fs, P("/")) && p"$fs" === p"$fs/" === root(fs) && root(root(fs)) === root(fs)
+    @test (@inferred root(fs)) isa Paths.MemoryFilepath && root(Paths.LocalFilesystem()) === p"/"
     @test p"$fs/a/$name.txt" === Paths.FilePath(fs, P("/a/notes.txt"))
     @test (@inferred ((fs, name) -> p"$fs/a/$name")(fs, name)) isa Paths.MemoryFilepath
     mkdir(p"$fs/a"); write(p"$fs/a/$name.txt", "kept")

@@ -52,8 +52,10 @@ end
 
 """
     root(path::AbstractPath{T}) -> Union{AbstractPath{T}, Nothing}
+    root(fs::AbstractFilesystem) -> FilePath
 
-Return the root of the `path`, if it exists.
+Return the root of the `path`, if it exists, or the path that is the root of the
+filesystem `fs`.
 
 !!! note
      Part of the [`AbstractPath`](@ref) interface.
