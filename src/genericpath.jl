@@ -151,12 +151,12 @@ Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, 
             throw(InsufficientParents(a, nparents))
         end
     end
-    tail, ups = SubString(b.data, bstart), join(Iterators.repeated(pseudoparent(P), extra), separator(P))
+    tail, ups = SubString(b.data, bstart), join(Iterators.repeated(pseudoparent(P), extra), separator(P))::String
     body = if isempty(ups) tail elseif isempty(tail) ups else concat(ups, sep, tail) end
     # Back at the root with nothing to add, the result is the root as it is written alone, which may have no separator
     head = if isabsolute(a) && aend <= a.rootsep && isempty(body) root(a).data else SubString(a.data, 1, max(aend, a.rootsep)) end
     cdata = if isempty(head) && isempty(body)
-        pseudoself(P)
+        pseudoself(P)::String
     elseif isempty(head) || isempty(body) || endswith(head, separator(P))
         concat(head, body)
     else
@@ -174,7 +174,7 @@ end
 
 # How many `..` segments `path` begins with, and the index of the byte after them and their separators
 function leadingparents(path::GenericPlainPath{P}) where {P}
-    (; data), sep, up = path, separatorbyte(P), pseudoparent(P)
+    (; data), sep, up = path, separatorbyte(P), pseudoparent(P)::String
     count, start, len = 0, 1, ncodeunits(up)
     while start + len - 1 <= ncodeunits(data) && Base.raw_substring(data, start, len) == up &&
           (start + len > ncodeunits(data) || codeunit(data, start + len) == sep)
@@ -236,7 +236,8 @@ function Base.relpath(path::GenericPlainPath{P}, start::GenericPlainPath{P}) whe
         return GenericPlainPath{P}(String(rest), 0, max(path.lastsep - astart + 1, 0))
     end
     # `start` has leading `..` segments that `path` lacks, so the directories to come back down through are unknown
-    (isnothing(up) || startswith(SubString(b, bstart, nb), up) && (bstart + ncodeunits(up) > nb || codeunit(b, bstart + ncodeunits(up)) == sep)) &&
+    isnothing(up) && throw(UnrelatedPaths(path, start))
+    startswith(SubString(b, bstart, nb), up) && (bstart + ncodeunits(up) > nb || codeunit(b, bstart + ncodeunits(up)) == sep) &&
         throw(UnrelatedPaths(path, start))
     step = ncodeunits(up) + 1
     out = Base._string_n(ups * step - isempty(rest) + ncodeunits(rest))
@@ -251,9 +252,9 @@ end
 
 # The extension starts at the last `.` of the last segment, unless that is the segment's first byte
 function withext(path::GenericPlainPath{P}, ext::AbstractString) where {P}
-    data, name = path.data, basename(path)
-    ncodeunits(data) > path.rootsep && !isnothing(name) && name != pseudoself(P) ||
-        throw(ArgumentError("Cannot set an extension on $data: it has no file name."))
+    nameless() = throw(ArgumentError("Cannot set an extension on $(path.data): it has no file name."))
+    data, name = path.data, @something basename(path) nameless()
+    (ncodeunits(data) <= path.rootsep || name == pseudoself(P)) && nameless()
     start = ncodeunits(data) - ncodeunits(name) + 1
     dot = something(findlast(==(UInt8('.')), codeunits(data)), 0)
     stem = SubString(data, 1, if dot > start dot - 1 else ncodeunits(data) end)

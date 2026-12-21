@@ -381,6 +381,8 @@ end
 # Either kind of failure of a filesystem operation, each of which has an `errnum`
 const SystemFailure = Union{SystemError, FilesystemError}
 
+errorcode(err::SystemFailure) = err.errnum::Int32
+
 """
     failure(operation, path, [errnum = Libc.errno()]) -> Exception
 
@@ -388,9 +390,10 @@ The exception for `operation` on `path` having failed with `errnum`: the
 [`FilesystemError`](@ref) that the number is of, or else a `SystemError`.
 """
 function failure(operation::AbstractString, path, errnum::Integer = Libc.errno())
-    for Kind in (MissingPath, ExistingPath, UnsupportedOperation, PermissionDenied)
-        errnum in errnos(Kind) && return Kind(operation, path, errnum)
-    end
+    errnum in errnos(MissingPath) && return MissingPath(operation, path, errnum)
+    errnum in errnos(ExistingPath) && return ExistingPath(operation, path, errnum)
+    errnum in errnos(UnsupportedOperation) && return UnsupportedOperation(operation, path, errnum)
+    errnum in errnos(PermissionDenied) && return PermissionDenied(operation, path, errnum)
     at = string(path)
     SystemError(if isempty(at) String(operation) else string(operation, ' ', repr(at)) end, errnum)
 end
@@ -406,7 +409,7 @@ function orabsent(f)
         f()
     catch err
         err isa SystemFailure || rethrow()
-        err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
+        errorcode(err) in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
         absent()
     end
 end
@@ -619,7 +622,12 @@ struct SeededFold{O} <: Function
     op::O
 end
 
-(fold::SeededFold)(seed, values) = foldl(fold.op, values; init = seed)
+function (fold::SeededFold)(seed, values)
+    for value in values
+        seed = fold.op(seed, value)
+    end
+    seed
+end
 
 (m::MapReducer)(node) = m(node, children(node))
 

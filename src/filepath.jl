@@ -160,7 +160,7 @@ function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
         Base.rename(src, dst; replace = force)
     catch err
         err isa SystemFailure || rethrow()
-        across = err.errnum in UNMOVABLE
+        across = errorcode(err) in UNMOVABLE
         across || ispath(lstat(dst)) || rethrow()
         replacing("move", src, dst, force) do from
             across || return Base.rename(from, dst)
@@ -190,7 +190,7 @@ function replacing(place, operation::String, src::ActualPath, dst::ActualPath, f
         try
             Base.rename(base(dst), dst.path, base(dst), aside; replace = false)
         catch err
-            err isa SystemFailure && err.errnum in UNMOVABLE && !inside(src, dst) || rethrow()
+            err isa SystemFailure && errorcode(err) in UNMOVABLE && !inside(src, dst) || rethrow()
             rm(dst; recursive = true)
             return place(held)
         end
