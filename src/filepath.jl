@@ -54,7 +54,6 @@ function Base.parent(path::FilePath)
     FilePath(path.fs, pure)
 end
 
-Base.joinpath(path::FilePath) = path
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
 Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
@@ -65,6 +64,9 @@ function Base.joinpath(a::FilePath, b::FilePath)
                                    "if it should be reinterpreted within the first filesystem.")))
     FilePath(a.fs, joinpath(a.path, b.path))
 end
+
+joinname(dir::FilePath, name::Union{String, SubString{String}}) = FilePath(dir.fs, joinname(dir.path, name))
+joinname(dir::RelativePath, name::Union{String, SubString{String}}) = RelativePath(dir.parent, joinname(dir.path, name))
 
 # A path joined onto a handle is resolved from it
 Base.joinpath(dir::AbstractFileHandle, path::PlainPath{Unhandleable}, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} =

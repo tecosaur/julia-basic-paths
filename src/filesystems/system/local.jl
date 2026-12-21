@@ -63,23 +63,6 @@ const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 checkopen(hdl::LocalFileHandle) =
     isopen(hdl) || throw(ArgumentError("The file handle has been closed. Take a new one with `handle`."))
 
-function joinname(dir::LocalFilepath, name::AbstractString)
-    gdir = genericpath(dir)
-    gdir.data == pseudoself(PlatformPath) &&
-        return LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(String(name), 0, 0)))
-    dlen, nlen = ncodeunits(gdir.data), ncodeunits(name)
-    sep = dlen + (codeunit(gdir.data, dlen) != separatorbyte(PlatformPath))
-    out = Base._string_n(sep + nlen)
-    GC.@preserve out gdir name begin
-        unsafe_copyto!(pointer(out), pointer(gdir.data), dlen)
-        unsafe_store!(pointer(out, sep), separatorbyte(PlatformPath))
-        unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
-    end
-    LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
-end
-
-joinname(dir::LocalRelpath, name::AbstractString) = RelativePath(dir.parent, joinname(LocalFilepath(dir.path), name).path)
-
 # How the system can resolve `path` with `root` as its root, to a handle or to a `stat`, if it can
 openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing

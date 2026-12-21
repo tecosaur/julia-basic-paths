@@ -37,7 +37,22 @@ present(member::AbstractFilesystem, path::PlainPath) = ispath(lstat(member, path
 
 whiteout(path::P) where {P <: PlainPath} = joinpath(parent(path), P(WHITEOUT * basename(path)))
 
-hidden(fs::UnionFilesystem, index::Int, path::PlainPath) = marks(fs, index) && member(present, fs, index, whiteout(path))
+# Some of the members of a union, by index, in the order that they lie
+struct Layers
+    bits::UInt64
+end
+
+const MAX_MEMBERS = 8 * sizeof(UInt64)
+
+Layers() = Layers(UInt64(0))
+uppermost(count::Int) = Layers(~UInt64(0) >>> (MAX_MEMBERS - count))
+with(layers::Layers, index::Int) = Layers(layers.bits | UInt64(1) << (index - 1))
+
+Base.eltype(::Type{Layers}) = Int
+Base.length(layers::Layers) = count_ones(layers.bits)
+Base.isempty(layers::Layers) = iszero(layers.bits)
+Base.in(index::Int, layers::Layers) = isodd(layers.bits >> (index - 1))
+Base.iterate(layers::Layers, bits::UInt64 = layers.bits) = if !iszero(bits) trailing_zeros(bits) + 1, bits & (bits - 1) end
 
 # Resolution
 
@@ -46,35 +61,38 @@ hidden(fs::UnionFilesystem, index::Int, path::PlainPath) = marks(fs, index) && m
 
 Where a path leads within a union: the `path` itself, with no symbolic link
 above its last component; the members `above` whose directories make up its
-directory; the member that holds it and its `lstat` there, as `found`, or
-`nothing`; and the members `below` whose directories make it up, if it is one.
-Members are given by index.
+directory; the member that holds it, as the index `holder`, and its `lstat`
+there, `st`, or zero and the `stat` of nothing where none does; and the
+members `below` whose directories make it up, if it is one.
 """
 struct Reached{P <: PlainPath}
     path::P
-    above::Vector{Int}
-    found::Union{Nothing, Tuple{Int, Base.Filesystem.StatStruct}}
-    below::Vector{Int}
+    above::Layers
+    holder::Int
+    st::Base.Filesystem.StatStruct
+    below::Layers
 end
 
-Reached(fs::UnionFilesystem, root::PlainPath) = Reached(root, Int[], (1, member(lstat, fs, 1, root)), collect(1:length(members(fs))))
+Reached(fs::UnionFilesystem, root::PlainPath) = Reached(root, Layers(), 1, member(lstat, fs, 1, root), uppermost(length(members(fs))))
 
-# `path` among the members `above` that make up its directory, each of which is asked for it once
-function Reached(fs::UnionFilesystem, above::Vector{Int}, path::P) where {P <: PlainPath}
-    found, below = nothing, Int[]
+# `name` within `dir`, among the members `above` that make that directory up, each of which is asked for it once
+function Reached(fs::UnionFilesystem, above::Layers, dir::P, name::Union{String, SubString{String}}) where {P <: PlainPath}
+    path = joinname(dir, name)
+    holder, held, below = 0, absent(String(path)), Layers()
     for index in above
-        isnothing(found) && marks(fs, index) && startswith(basename(path), WHITEOUT) && break
+        marked = marks(fs, index)
+        iszero(holder) && marked && startswith(name, WHITEOUT) && break
         st = member(lstat, fs, index, path)
         if !ispath(st)
-            hidden(fs, index, path) && break
+            marked && member(present, fs, index, joinname(dir, WHITEOUT * name)) && break
             continue
         end
-        found = @something found (index, st)
+        iszero(holder) && ((holder, held) = (index, st))
         isdir(st) || break
-        push!(below, index)
-        marks(fs, index) && member(present, fs, index, joinpath(path, P(OPAQUE))) && break
+        below = with(below, index)
+        marked && member(present, fs, index, joinname(path, OPAQUE)) && break
     end
-    Reached(path, above, found, below)
+    Reached(path, above, holder, held, below)
 end
 
 """
@@ -91,19 +109,20 @@ end
 
 function canonical(fs::UnionFilesystem, from::Reached{P}, path::P, follow::Bool, hops::Int) where {P <: PlainPath}
     hops > MAX_SYMLINK_HOPS && throw(SystemError(string(path), Libc.ELOOP))
-    here, names = if isabsolute(path) Reached(fs, something(root(path))) else from end, components(path)
-    for (place, name) in enumerate(names)
+    here, rooted, count = if isabsolute(path) Reached(fs, something(root(path))) else from end, isabsolute(path), length(path)
+    for (place, name) in enumerate(path)
+        (rooted && isone(place) || name == pseudoself(P)) && continue
         if name == pseudoparent(P)
             here = canonical(fs, something(parent(here.path), here.path), false)
             continue
         end
-        next, final = Reached(fs, here.below, joinpath(here.path, P(name))), place == length(names)
-        here = if isnothing(next.found)
+        next, final = Reached(fs, here.below, here.path, name), place == count
+        here = if iszero(next.holder)
             final || throw(SystemError(string(path), Libc.ENOENT))
             next
-        elseif islink(next.found[2]) && (follow || !final)
-            canonical(fs, here, convert(P, member(readlink, fs, next.found[1], next.path)), true, hops + 1)
-        elseif isdir(next.found[2]) || final
+        elseif islink(next.st) && (follow || !final)
+            canonical(fs, here, convert(P, member(readlink, fs, next.holder, next.path)), true, hops + 1)
+        elseif isdir(next.st) || final
             next
         else
             throw(SystemError(string(path), Libc.ENOTDIR))
@@ -115,7 +134,7 @@ end
 # Where `path` leads within `fs`, which holds it
 function locate(fs::UnionFilesystem, path::PlainPath, follow::Bool = true)
     reached = canonical(fs, path, follow)
-    isnothing(reached.found) && throw(SystemError(string(path), Libc.ENOENT))
+    ispath(reached.st) || throw(SystemError(string(path), Libc.ENOENT))
     reached
 end
 
@@ -123,10 +142,7 @@ end
 
 # The `lstat` of what `path` leads to, which a member gave, or of nothing where no member holds it
 function statpath(fs::UnionFilesystem, path::PlainPath, follow::Bool)
-    orabsent(string(path)) do
-        found = canonical(fs, path, follow).found
-        if isnothing(found) absent(string(path)) else last(found) end
-    end
+    orabsent(() -> canonical(fs, path, follow).st, String(path))
 end
 
 Base.stat(fs::UnionFilesystem, path::PlainPath) = statpath(fs, path, true)
@@ -134,7 +150,7 @@ Base.lstat(fs::UnionFilesystem, path::PlainPath) = statpath(fs, path, false)
 
 function Base.readlink(fs::UnionFilesystem, path::PlainPath)
     reached = locate(fs, path, false)
-    member(readlink, fs, first(something(reached.found)), reached.path)
+    member(readlink, fs, reached.holder, reached.path)
 end
 
 # The names within the directory `reached`, as the members that make it up give them and take them away
@@ -155,7 +171,7 @@ end
 
 function children(fs::UnionFilesystem, path::PlainPath)
     reached = locate(fs, path)
-    isdir(last(something(reached.found))) || return
+    isdir(reached.st) || return
     entries(fs, reached)
 end
 
@@ -186,12 +202,9 @@ Base.joinpath(entry::UnionEntry, rest::PlainPath{Unhandleable}...) = joinpath(Fi
 Base.show(io::IO, entry::UnionEntry) = print(io, "UnionEntry(", repr(joinpath(entry)), ')')
 
 reached(entry::UnionEntry{F, P}) where {F, P} =
-    @something entry.reached (entry.reached = Reached(entry.fs, entry.dir.below, joinpath(entry.dir.path, P(entry.name))))
+    @something entry.reached (entry.reached = Reached(entry.fs, entry.dir.below, entry.dir.path, entry.name))
 
-function Base.lstat(entry::UnionEntry)
-    found = reached(entry).found
-    if isnothing(found) absent(entry.name) else last(found) end
-end
+Base.lstat(entry::UnionEntry) = reached(entry).st
 
 function Base.stat(entry::UnionEntry)
     st = lstat(entry)
@@ -225,7 +238,7 @@ listing(member::AbstractFilesystem, dir::PlainPath) = entrynames(children(member
 function Base.open(fs::UnionFilesystem, path::PlainPath; kwargs...)
     modifies(openoptions(; kwargs...)) && unsupported("open", fs, path)
     reached = locate(fs, path)
-    member((held, at) -> open(held, at; kwargs...), fs, first(something(reached.found)), reached.path)
+    member((held, at) -> open(held, at; kwargs...), fs, reached.holder, reached.path)
 end
 
 Base.close(fs::UnionFilesystem) = (map(close, members(fs)); nothing)

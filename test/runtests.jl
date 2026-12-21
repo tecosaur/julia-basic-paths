@@ -1199,6 +1199,19 @@ end
     @test isnothing(Paths.listedkind(first(Paths.children(Paths.root(Paths.MergedFilesystem(counting))))))
 end
 
+@testset "which members of a union" begin
+    layers = Paths.with(Paths.with(Paths.Layers(), 5), 2)
+    @test collect(layers) == [2, 5] && length(layers) == 2 && 5 in layers && !(3 in layers) && !isempty(layers)
+    @test isempty(Paths.Layers()) && isempty(Paths.uppermost(0)) && collect(Paths.uppermost(3)) == [1, 2, 3]
+    @test collect(Paths.uppermost(Paths.MAX_MEMBERS)) == 1:Paths.MAX_MEMBERS && Paths.MAX_MEMBERS in Paths.with(Paths.Layers(), Paths.MAX_MEMBERS)
+    memory = Paths.MemoryFilesystem()
+    @test Paths.MergedFilesystem(ntuple(Returns(memory), Paths.MAX_MEMBERS)...) isa Paths.MergedFilesystem
+    @test_throws ArgumentError Paths.MergedFilesystem(ntuple(Returns(memory), Paths.MAX_MEMBERS + 1)...)
+    @test Paths.joinname(P("/a/b"), "c") == P("/a/b/c") && Paths.joinname(P("/"), "c") == P("/c") && Paths.joinname(P("."), "c") == P("c")
+    @test Paths.joinname(P("a"), SubString("xcx", 2, 2)) == P("a/c") && parent(Paths.joinname(P("/a"), "c")) == P("/a")
+    @test Paths.joinname(Paths.MemoryFilepath(memory, "/a"), "c") == Paths.MemoryFilepath(memory, "/a/c")
+end
+
 @testset "a union asks each member as its own type" begin
     mktempdir() do dir
         write(joinpath(dir, "below.txt"), "below")

@@ -224,6 +224,22 @@ function Base.show(io::IO, path::PlainPath)
     print(io, ')')
 end
 
+# `dir` with the one segment `name` after it, which is taken to be a valid segment and not a pseudo-segment
+function joinname(dir::GenericPlainPath{P}, name::Union{String, SubString{String}}) where {P}
+    dir.data == pseudoself(P) && return GenericPlainPath{P}(String(name), 0, 0)
+    dlen, nlen = ncodeunits(dir.data), ncodeunits(name)
+    sep = dlen + (codeunit(dir.data, dlen) != separatorbyte(P))
+    out = Base._string_n(sep + nlen)
+    GC.@preserve out dir name begin
+        unsafe_copyto!(pointer(out), pointer(dir.data), dlen)
+        unsafe_store!(pointer(out, sep), separatorbyte(P))
+        unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
+    end
+    GenericPlainPath{P}(out, dir.rootsep, if sep > dir.rootsep sep else 0 end)
+end
+
+joinname(dir::PlainPath{Unhandleable}, name::Union{String, SubString{String}}) = rewrap(joinname(genericpath(dir), name))
+
 # Optional API
 
 """
