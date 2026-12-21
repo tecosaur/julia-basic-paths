@@ -224,10 +224,11 @@ function Base.close(hdl::LocalFileHandle)
     iszero(err) && failed("CloseHandle")
 end
 
-function finalpath(hdl::LocalFileHandle)
-    checkopen(hdl)
+finalpath(hdl::LocalFileHandle) = (checkopen(hdl); finalpath(hdl.fd))
+
+function finalpath(fd::WindowsRawSocket)
     buf = Vector{UInt16}(undef, 8192) # caps the length of the path; grow it should long paths need supporting
-    n = @ccall "kernel32".GetFinalPathNameByHandleW(hdl.fd::WindowsRawSocket,
+    n = @ccall "kernel32".GetFinalPathNameByHandleW(fd::WindowsRawSocket,
                                                      buf::Ptr{UInt16}, length(buf)::UInt32,
                                                      UInt32(0)::UInt32)::UInt32 # 0 = VOLUME_NAME_DOS
     iszero(n) && failed("GetFinalPathNameByHandleW")
@@ -432,6 +433,8 @@ Base.parent(entry::DirEntry) = entry.reader.dir
 target(entry::DirEntry) = entry.reader.fd, transcode(UInt16, entry.name)
 handle(entry::DirEntry; read::Bool = false, write::Bool = false) = openat(target(entry)..., access(read, write))
 Base.open(entry::DirEntry; kwargs...) = openio(entry.reader.fd, entry.name; kwargs...)
+
+Base.convert(::Type{LocalFilepath}, entry::DirEntry) = joinname(LocalFilepath(WindowsPath(finalpath(entry.reader.fd))), entry.name)
 
 Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", relpath(entry), ')')
 

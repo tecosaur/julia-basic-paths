@@ -86,6 +86,35 @@ end
     @test `ls $([here, here])`.exec == ["ls", String(here.path), String(here.path)]
 end
 
+@testset "where a handle, a path from one, and an entry are" begin
+    mktempdir() do tmp
+        dir = realpath(tmp)
+        mkdir(joinpath(dir, "sub"))
+        write(joinpath(dir, "sub", "a b.txt"), "x")
+        hdl = handle(parse(Paths.LocalFilepath, dir))
+        within = p"$hdl/sub/a b.txt"
+        file = joinpath(dir, "sub", "a b.txt")
+        @test convert(Paths.LocalFilepath, within) == parse(Paths.LocalFilepath, file)
+        @test String(hdl) == dir
+        @test String(within) == file
+        @test `ls $hdl $within`.exec == ["ls", dir, file]
+        @test "$hdl, $within" == "$dir, $file"
+        for entry in Paths.children(p"$hdl/sub")
+            @test convert(Paths.LocalFilepath, entry) == parse(Paths.LocalFilepath, file)
+            @test String(entry) == "$entry" == file
+            @test `ls $entry`.exec == ["ls", file]
+            @test read(convert(Paths.LocalFilepath, entry), String) == "x"
+        end
+        kept = only(collect(Paths.children(p"$hdl/sub")))
+        @test basename(kept) == "a b.txt" && isfile(kept)
+        @test sprint(show, kept) == "DirEntry(p\"sub/a b.txt\")"
+        POSIX && @test_throws "has been closed" String(kept)
+        POSIX && @test_throws "has been closed" stat(kept)
+        close(hdl)
+        @test_throws ArgumentError String(hdl)
+    end
+end
+
 @testset "where a filesystem is mounted" begin
     mem = Paths.root(Paths.MemoryFilesystem())
     mkdir(p"$mem/dir")
@@ -449,11 +478,10 @@ if POSIX
             @test only(String(Paths.relpath(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub/b.txt"
             @test only(String(parent(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub"
             @test only(sprint(show, x) for x in Paths.children(h) if bname(x) == "sub") == "DirEntry(p\"sub\")"
-            @test sprint(show, first(collect(Paths.children(root)))) == "DirEntry(stale)"
             found = Paths.LocalFilepath[]
             mapreducepath(Returns(nothing), e -> (isfile(e) && endswith(bname(e), ".txt") && push!(found, joinpath(root, Paths.relpath(e))); nothing), (_, _) -> nothing, root)
             @test sort(String.(found)) == [joinpath(d, "a.txt"), joinpath(d, "sub", "b.txt")]
-            @test_throws ArgumentError bname(first(collect(Paths.children(h))))
+            @test bname(first(collect(Paths.children(h)))) in readdir(d)
             kinds = Dict(bname(e) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(h))
             @test kinds["sub"] == (true, false, false)
             @test kinds["linkdir"] == (true, true, false)
