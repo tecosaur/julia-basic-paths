@@ -153,7 +153,12 @@ end
 
 # The directory is listed from a handle to it, which is not needed once the listing has one of its own
 function children(base::JailBase, path::AbstractPath)
-    dir = within(base, path)
+    dir = try
+        within(base, path)
+    catch err
+        err isa MissingPath && err.errnum == Libc.ENOTDIR || rethrow()
+        return
+    end
     try
         listed(filesystem(base), children(dir, self(dir).path))
     finally

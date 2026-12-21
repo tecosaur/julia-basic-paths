@@ -83,8 +83,10 @@ Base.hash(p::P, h::UInt) where {P <: PlainPath} = hash(String(p), hash(P, h))
 function Base.startswith(a::P, b::P) where {P <: PlainPath}
     astr, bstr = String(a), String(b)
     na, nb = ncodeunits(astr), ncodeunits(bstr)
-    na >= nb && (GC.@preserve astr bstr iszero(Base.memcmp(pointer(astr), pointer(bstr), nb))) || return false
-    na == nb || codeunit(astr, nb + 1) == separatorbyte(P) || codeunit(bstr, nb) == separatorbyte(P)
+    alike = na >= nb && (GC.@preserve astr bstr iszero(Base.memcmp(pointer(astr), pointer(bstr), nb)))
+    alike && (na == nb || codeunit(astr, nb + 1) == separatorbyte(P) || codeunit(bstr, nb) == separatorbyte(P)) && return true
+    # Every relative path that does not go up is within `.`
+    bstr == pseudoself(P) && !isabsolute(a) && first(a) != pseudoparent(P)
 end
 
 # The order of containment: a path comes before those that lie within it

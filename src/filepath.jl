@@ -94,6 +94,13 @@ base(path::FilePath) = path.fs
 base(path::RelativePath) = path.parent
 
 Base.basename(path::RelativePath) = basename(path.path)
+filesystem(path::RelativePath) = filesystem(path.parent)
+
+function Base.parent(path::RelativePath)
+    pure = parent(path.path)
+    isnothing(pure) && return
+    RelativePath(path.parent, pure)
+end
 
 # Reading
 
@@ -125,7 +132,7 @@ function Base.rm(path::ActualPath; recursive::Bool = false)
     path
 end
 
-Base.readdir(path::ActualPath) = sort!(entrynames(children(path)))
+Base.readdir(dir::Union{ActualPath, AbstractFileHandle}) = sort!(entrynames(children(dir)))
 
 Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src), src.path, base(dst), dst.path; kwargs...); dst)
 Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)

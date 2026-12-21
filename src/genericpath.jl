@@ -151,9 +151,10 @@ Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, 
             throw(InsufficientParents(a, nparents))
         end
     end
-    head, tail = SubString(a.data, 1, max(aend, a.rootsep)), SubString(b.data, bstart)
-    ups = join(Iterators.repeated(pseudoparent(P), extra), separator(P))
+    tail, ups = SubString(b.data, bstart), join(Iterators.repeated(pseudoparent(P), extra), separator(P))
     body = if isempty(ups) tail elseif isempty(tail) ups else concat(ups, sep, tail) end
+    # Back at the root with nothing to add, the result is the root as it is written alone, which may have no separator
+    head = if isabsolute(a) && aend <= a.rootsep && isempty(body) root(a).data else SubString(a.data, 1, max(aend, a.rootsep)) end
     cdata = if isempty(head) && isempty(body)
         pseudoself(P)
     elseif isempty(head) || isempty(body) || endswith(head, separator(P))

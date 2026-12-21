@@ -1,0 +1,239 @@
+# Checks that a path type, or a filesystem, behaves as the interface says, whatever it is.
+#
+#     Conformance.pathtype(P; roots)   properties of a pure path type, on random paths
+#     Conformance.filesystem(root)     every layer of the interface, in an empty writable directory
+#     Conformance.fixture(root)        writes the tree that `reading` expects
+#     Conformance.reading(root)        the reading layer alone, for a filesystem that cannot be written to
+#
+# Each property is one test that lists the inputs it failed for.
+
+module Conformance
+
+using Test, Paths
+using Paths: PlainPath, FilePath, RelativePath, MissingPath, ExistingPath, UnsupportedOperation, UnrelatedPaths, InsufficientParents,
+    genericpath, pseudoparent, pseudoself, separator, children
+
+# Pure paths
+
+# A path is well formed when it is exactly what parsing its own text gives, separator bookkeeping included
+function wellformed(path::P) where {P <: PlainPath}
+    again = parse(P, String(path))
+    path == again && genericpath(path).rootsep == genericpath(again).rootsep && genericpath(path).lastsep == genericpath(again).lastsep
+end
+
+holds(property, cases) = @test isempty(first(Iterators.filter(case -> !property(case...), cases), 3))
+
+# What `f` gives, or the exception it throws
+attempt(f) = try f() catch err; err end
+
+"""
+    pathtype(P; roots, names, trials)
+
+Check the pure path type `P` on `trials` random paths made of `names`: relative
+ones, some beginning with `..`, and absolute ones under each of `roots`.
+"""
+function pathtype(::Type{P}; roots, names = ("a", "bc", "d.e", ".f", "g.h.i"), trials::Int = 300) where {P <: PlainPath}
+    sep, up, self = separator(P), pseudoparent(P), pseudoself(P)
+    plain() = parse(P, join(rand(names, rand(1:4)), sep))
+    relative() = parse(P, join(vcat(fill(up, rand((0, 0, 1, 2))), rand(names, rand(0:4)), [self]), sep))
+    absolute() = parse(P, rand(roots) * join(rand(names, rand(0:4)), sep))
+    anypath() = rand((plain, relative, absolute))()
+    named(path) = !isnothing(basename(path)) && path != parse(P, self) && !isnothing(parent(path)) && String(basename(path)) in names
+    @testset "paths of type $P" begin
+        each = [anypath() for _ in 1:trials]
+        pairs = [(anypath(), rand((plain, relative))()) for _ in 1:trials]
+        @testset "a path is what its text parses to" begin
+            holds(wellformed, zip(each))
+            holds(path -> hash(path) == hash(parse(P, String(path))), zip(each))
+            holds(path -> isabsolute(path) == !isnothing(root(path)), zip(each))
+        end
+        @testset "segments" begin
+            holds(path -> length(path) == length(collect(path)), zip(each))
+            holds(path -> foldl(joinpath, map(segment -> parse(P, String(segment)), collect(path))) == path, zip(each))
+        end
+        @testset "parent and basename" begin
+            holds(path -> !named(path) || joinpath(parent(path), parse(P, String(basename(path)))) == path, zip(each))
+            holds(path -> isnothing(parent(path)) || wellformed(parent(path)), zip(each))
+            holds(path -> isnothing(root(path)) || startswith(path, root(path)), zip(each))
+        end
+        @testset "joining" begin
+            holds(pairs) do a, b
+                joined = attempt(() -> joinpath(a, b))
+                joined isa InsufficientParents || joined == parse(P, String(a) * sep * String(b)) && wellformed(joined)
+            end
+            holds((a, b) -> joinpath(a, parse(P, self)) == a && attempt(() -> joinpath(a, absolute())) isa Exception, pairs)
+            holds(((a, b) for (a, b) in pairs if isnothing(root(a)))) do a, b
+                c = plain()
+                joinpath(joinpath(a, b), c) == joinpath(a, joinpath(b, c)) == joinpath(a, b, c)
+            end
+            holds(a -> (b = plain(); startswith(joinpath(a, b), a) && endswith(joinpath(a, b), b) && a < joinpath(a, b)), zip(each))
+        end
+        @testset "one path from another" begin
+            holds([rand(Bool) ? (absolute(), absolute()) : (relative(), relative()) for _ in 1:trials]) do path, start
+                from = attempt(() -> relpath(path, start))
+                from isa UnrelatedPaths || !isabsolute(from) && wellformed(from) && joinpath(start, from) == path
+            end
+            holds(a -> (b = plain(); relpath(joinpath(a, b), a) == b), zip(each))
+            holds((a, b) -> isabsolute(a) == isabsolute(b) || attempt(() -> relpath(a, b)) isa UnrelatedPaths, [(anypath(), anypath()) for _ in 1:trials])
+        end
+        @testset "extensions" begin
+            holds(zip(filter(named, each))) do path
+                x, y = withext(path, "x"), withext(path, ".y")
+                wellformed(x) && withext(x, "y") == y && parent(x) == parent(path) && endswith(String(y), ".y") && withext(x, "") == withext(path, "")
+            end
+        end
+    end
+end
+
+# Filesystems
+
+const FILES = ("file.txt" => "hello\n", "empty" => "", "dir/inner.txt" => "inner", "dir/deep/leaf" => "leaf")
+const LINKS = ("link" => "file.txt", "dirlink" => "dir", "dangling" => "nowhere")
+const Failure = Union{SystemError, Paths.FilesystemError}
+
+within(root, text::String) = joinpath(root, parse(Paths.pathtype(root), text))
+thrown(f) = try f(); nothing catch err; err end
+names(listing) = sort!([String(basename(entry)) for entry in listing])
+
+"""
+    fixture(root) -> Bool
+
+Write the tree that `reading` expects into the empty directory `root`. Returns
+whether the filesystem has symbolic links, which are then part of the tree.
+"""
+function fixture(root)
+    for (name, content) in FILES
+        mkpath(parent(within(root, name)))
+        write(within(root, name), content)
+    end
+    try
+        foreach(((name, target),) -> symlink(parse(Paths.pathtype(root), target), within(root, name)), LINKS)
+        true
+    catch err
+        err isa UnsupportedOperation || rethrow()
+        false
+    end
+end
+
+"""
+    reading(root; links::Bool = false)
+
+Check the reading layer on the directory `root`, which holds what `fixture`
+writes: with its symbolic links if `links` is set.
+"""
+function reading(root; links::Bool = false)
+    at(text) = within(root, text)
+    @testset "reading" begin
+        @testset "what is there" begin
+            @test isdir(root) && isfile(at("file.txt")) && isdir(at("dir")) && isdir(at("dir/deep")) && !isdir(at("file.txt")) && !isfile(at("dir"))
+            @test filesize(at("file.txt")) == 6 && ispath(at("empty")) && filesize(at("empty")) == 0
+            @test !ispath(at("missing")) && !isfile(at("missing")) && !isdir(at("dir/missing")) && !ispath(stat(at("missing")))
+            @test !ispath(at("file.txt/under"))
+            @test samefile(at("file.txt"), at("file.txt")) && !samefile(at("file.txt"), at("empty")) && !samefile(at("missing"), at("missing"))
+        end
+        @testset "contents" begin
+            @test read(at("file.txt"), String) == "hello\n" && read(at("dir/deep/leaf")) == b"leaf" && isempty(read(at("empty")))
+            @test readlines(at("file.txt")) == ["hello"] && collect(eachline(at("file.txt"))) == ["hello"]
+            @test open(io -> read(io, String), at("dir/inner.txt")) == "inner"
+            @test thrown(() -> read(at("missing"))) isa MissingPath
+            @test thrown(() -> isempty(read(at("dir"))) || error("A directory was read as a file")) isa Union{Nothing, Failure}
+        end
+        @testset "listing" begin
+            expected = sort!(vcat(["dir", "empty", "file.txt"], if links collect(first.(LINKS)) else String[] end))
+            @test names(children(root)) == expected == readdir(root)
+            @test names(children(at("dir"))) == ["deep", "inner.txt"] && isnothing(children(at("file.txt")))
+            listed = Dict(String(basename(entry)) => entry for entry in children(at("dir"))) # used once the listing has ended
+            @test isdir(listed["deep"]) && isfile(listed["inner.txt"]) && !isdir(listed["inner.txt"]) && !islink(listed["deep"])
+            @test filesize(listed["inner.txt"]) == 5 && read(listed["inner.txt"], String) == "inner"
+            @test joinpath(listed["deep"]) == at("dir/deep") && parent(listed["deep"]) == at("dir") && names(children(listed["deep"])) == ["leaf"]
+            @test mapreducepath(_ -> 0, _ -> 1, +, root) == length(FILES) + links * length(LINKS)
+        end
+        @testset "handles" begin
+            handle(at("dir")) do dir
+                @test isdir(stat(dir)) && names(children(dir)) == ["deep", "inner.txt"]
+                @test read(within(dir, "inner.txt"), String) == "inner" && isfile(within(dir, "deep/leaf")) && !ispath(within(dir, "missing"))
+            end
+            handle(at("file.txt")) do file
+                @test isfile(stat(file)) && filesize(file) == 6 && open(io -> read(io, String), file) == "hello\n" && isnothing(children(file))
+            end
+        end
+        links && @testset "links" begin
+            @test islink(at("link")) && isfile(at("link")) && !islink(at("file.txt")) && read(at("link"), String) == "hello\n"
+            @test readlink(at("link")) == parse(Paths.pathtype(root), "file.txt") && samefile(at("link"), at("file.txt"))
+            @test islink(lstat(at("dangling"))) && !ispath(at("dangling")) && thrown(() -> read(at("dangling"))) isa MissingPath
+            @test isdir(at("dirlink")) && names(children(at("dirlink"))) == ["deep", "inner.txt"] && read(at("dirlink/inner.txt"), String) == "inner"
+            listed = Dict(String(basename(entry)) => entry for entry in children(root))
+            @test islink(listed["link"]) && isfile(listed["link"]) && isdir(listed["dirlink"]) && !ispath(listed["dangling"]) && !islink(listed["dir"])
+            @test names(children(listed["dirlink"])) == ["deep", "inner.txt"]
+            root isa FilePath && @test realpath(at("dirlink/deep/leaf")) == within(realpath(root), "dir/deep/leaf")
+        end
+    end
+end
+
+"""
+    writing(root)
+
+Check the creating and modifying layers in the directory `root`, which is left
+as it was found.
+"""
+function writing(root)
+    at(text) = within(root, "scratch/" * text)
+    @testset "writing" begin
+        mkdir(within(root, "scratch"))
+        @testset "creating" begin
+            mkdir(at("made")); mkpath(at("a/b/c")); mkpath(at("a/b/c"))
+            @test isdir(at("made")) && isdir(at("a/b/c")) && isempty(collect(children(at("made"))))
+            @test thrown(() -> mkdir(at("made"))) isa ExistingPath && thrown(() -> mkdir(at("no/such"))) isa MissingPath
+            write(at("a/new"), "one")
+            @test read(at("a/new"), String) == "one"
+            write(at("a/new"), "2")
+            @test read(at("a/new"), String) == "2" && filesize(at("a/new")) == 1
+            @test thrown(() -> write(at("no/such/file"), "x")) isa MissingPath
+            @test thrown(() -> open(at("a/new"); write = true, exclusive = true)) isa ExistingPath
+            touch(at("a/touched"))
+            @test isfile(at("a/touched")) && filesize(at("a/touched")) == 0 && names(children(at("a"))) == ["b", "new", "touched"]
+        end
+        @testset "modifying" begin
+            open(io -> write(io, "34"), at("a/new"); append = true)
+            @test read(at("a/new"), String) == "234"
+            truncate(at("a/new"), 2)
+            @test read(at("a/new"), String) == "23"
+            before = mtime(at("a/new"))
+            touch(at("a/new"))
+            @test mtime(at("a/new")) >= before
+        end
+        @testset "copying and moving" begin
+            write(at("a/b/c/leaf"), "leaf")
+            cp(at("a/new"), at("copied")); cp(at("a"), at("tree"))
+            @test read(at("copied"), String) == "23" && isfile(at("a/new")) && read(at("tree/b/c/leaf"), String) == "leaf" && isdir(at("a/b/c"))
+            @test thrown(() -> cp(at("a/new"), at("copied"))) isa Exception && read(at("copied"), String) == "23"
+            cp(at("a/touched"), at("copied"); force = true)
+            @test filesize(at("copied")) == 0
+            mv(at("copied"), at("moved")); mv(at("tree"), at("grove"))
+            @test !ispath(at("copied")) && isfile(at("moved")) && !ispath(at("tree")) && read(at("grove/b/c/leaf"), String) == "leaf"
+            @test thrown(() -> mv(at("moved"), at("a/new"))) isa Exception && isfile(at("moved")) && read(at("a/new"), String) == "23"
+            @test thrown(() -> mv(at("missing"), at("other"))) isa MissingPath
+        end
+        @testset "removing" begin
+            rm(at("moved"))
+            @test !ispath(at("moved")) && thrown(() -> rm(at("moved"))) isa MissingPath
+            @test thrown(() -> rm(at("a"))) isa Failure && isfile(at("a/b/c/leaf"))
+            rm(within(root, "scratch"); recursive = true)
+            @test !ispath(within(root, "scratch"))
+        end
+    end
+end
+
+"""
+    filesystem(root)
+
+Check every layer of the interface in the empty, writable directory `root`.
+"""
+function filesystem(root)
+    links = fixture(root)
+    reading(root; links)
+    writing(root)
+    reading(root; links)
+end
+
+end

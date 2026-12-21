@@ -36,6 +36,7 @@ openfds() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
                            ("../a", "../b", "../b"), ("../a/b", "../../../c", "../../c")]
         @test joinpath(P(a), P(b)) == P(joined) && Paths.genericpath(joinpath(P(a), P(b))).lastsep == Paths.genericpath(P(joined)).lastsep
     end
+    @test joinpath(WindowsPath("C:\\a"), WindowsPath("..")) == WindowsPath("C:\\") == parent(WindowsPath("C:\\a"))
     relative() = P(join(rand(("a", "bc", ".."), rand(1:5)), '/'))
     for _ in 1:500
         a, b = relative(), relative()
@@ -987,12 +988,15 @@ function Base.stat(fs::KeyValueFilesystem, path::PosixPath)
     elseif isprefix(fs, key)
         Base.Filesystem.S_IFDIR | 0o755, 0
     else
-        throw(SystemError("stat", Libc.ENOENT, String(path)))
+        return Paths.absent(String(path))
     end
     Base.Filesystem.StatStruct(String(path), UInt(0), UInt(0), UInt(mode), 1, UInt(0), UInt(0), UInt(0), Int64(size), Int64(0), Int64(0), 0.0, 0.0, Int32(0))
 end
 
-Base.open(fs::KeyValueFilesystem, path::PosixPath; kwargs...) = IOBuffer(fs.objects[objectkey(path)])
+function Base.open(fs::KeyValueFilesystem, path::PosixPath; kwargs...)
+    haskey(fs.objects, objectkey(path)) || throw(Paths.MissingPath("open", path))
+    IOBuffer(fs.objects[objectkey(path)])
+end
 
 function Paths.children(fs::KeyValueFilesystem, path::PosixPath)
     key = objectkey(path)
@@ -2079,3 +2083,42 @@ end
         cd(before)
     end
 end
+
+include("conformance.jl")
+
+@testset "path types keep to their properties" begin
+    Conformance.pathtype(PosixPath; roots = ("/",))
+    Conformance.pathtype(WindowsPath; roots = ("C:\\", "\\\\server\\share\\"))
+end
+
+@testset "every filesystem keeps to the interface" begin
+    memory() = Paths.root(Paths.MemoryFilesystem())
+    populated() = (root = memory(); (Paths.filesystem(root), Conformance.fixture(root)))
+    @testset "memory" Conformance.filesystem(memory())
+    @testset "a jail of memory" Conformance.filesystem(Paths.root(Paths.JailedFilesystem(memory())))
+    @testset "copy-on-write" Conformance.filesystem(Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))
+    @testset "cached" Conformance.filesystem(Paths.root(Paths.CachedFilesystem(Paths.MemoryFilesystem(), memory())))
+    @testset "counting" Conformance.filesystem(Paths.root(Paths.CountingFilesystem(Paths.MemoryFilesystem())))
+    @testset "copy-on-write over what is there" begin
+        fs, links = populated()
+        root = Paths.root(Paths.CopyOnWriteFilesystem(fs, Paths.MemoryFilesystem()))
+        Conformance.reading(root; links); Conformance.writing(root); Conformance.reading(root; links)
+    end
+    @testset "read-only" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.ReadOnlyFilesystem(fs)); links))
+    @testset "merged" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.MergedFilesystem(Paths.MemoryFilesystem(), fs)); links))
+    @testset "a snapshot" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.SnapshotFilesystem(Paths.ObjectStore(), Paths.root(fs))); links))
+    @testset "a key-value store" Conformance.reading(Paths.FilePath(KeyValueFilesystem(Dict(Conformance.FILES)), P("/")))
+    POSIX && mktempdir() do tmp
+        dir(name) = parse(Paths.LocalFilepath, mkdir(joinpath(realpath(tmp), name)))
+        @testset "local" Conformance.filesystem(dir("local"))
+        @testset "local, from a handle" Conformance.filesystem(handle(dir("handle")))
+        @testset "a jail of local" Conformance.filesystem(Paths.root(Paths.JailedFilesystem(dir("jail"))))
+        @testset "filtered local" Conformance.filesystem(Paths.FilePath(Paths.FilteredFilesystem(Paths.LocalFilesystem()), dir("filtered").path))
+        @testset "a tar archive" begin
+            links = Conformance.fixture(dir("tree"))
+            run(`tar -C $(joinpath(tmp, "tree")) -cf $(joinpath(tmp, "archive.tar")) .`)
+            Conformance.reading(Paths.FilePath(Paths.TarFilesystem(IOBuffer(read(joinpath(tmp, "archive.tar")))), P("/")); links)
+        end
+    end
+end
+
