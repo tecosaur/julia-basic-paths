@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using Base.Filesystem: S_IFMT, S_IFREG
-using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, root, handle, children, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, posixstat, root, handle, children, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -426,13 +426,16 @@ function initialise(::Mount, ::UInt64, body)
     InitOut(FUSE_MAJOR, min(theirs.minor, FUSE_MINOR), theirs.readahead, theirs.flags & INIT_FLAGS, 0, 0, MAX_WRITE, 1, ntuple(Returns(UInt32(0)), 9))
 end
 
+# The record that the kernel is answered from, of the entry `name` of the directory `parent`, unfollowed
+linkstatus(mount::Mount, parent::UInt64, name::PlainPath) = posixstat(lstat(node(mount, parent).handle, name), String(name))
+
 # What the kernel is told of the entry `name` of the directory `parent`, which it then holds a reference to. What a
 # handle is already held to, as to most of what is looked up again, is known by its `lstat` alone.
-function entered(mount::Mount, parent::UInt64, name::PlainPath, st::Base.Filesystem.StatStruct = lstat(node(mount, parent).handle, name))
+function entered(mount::Mount, parent::UInt64, name::PlainPath, st::Base.Filesystem.StatStruct = linkstatus(mount, parent, name))
     id = get(mount.ids, identified(st), nothing)
     if isnothing(id)
         hdl = handle(node(mount, parent).handle, name; follow = false)
-        st = stat(hdl)
+        st = posixstat(stat(hdl), "")
         id = remember!(mount, hdl, st)
     else
         mount.nodes[id].lookups += 1
@@ -443,7 +446,7 @@ end
 # Much of what is looked up is not there, which is told without an error, for one costs far more to raise than to return
 function lookup(mount::Mount, parent::UInt64, body)
     entryname = name(mount, body)
-    st = lstat(node(mount, parent).handle, entryname)
+    st = linkstatus(mount, parent, entryname)
     if ispath(st) entered(mount, parent, entryname, st) else Failure(Libc.ENOENT) end
 end
 
@@ -457,7 +460,7 @@ function batchforget(mount::Mount, ::UInt64, body)
     Unanswered()
 end
 
-getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(stat(node(mount, id).handle), id))
+getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(posixstat(stat(node(mount, id).handle), ""), id))
 
 readtarget(mount::Mount, id::UInt64, body) = String(readlink(node(mount, id).handle))
 
@@ -606,7 +609,7 @@ function setattr(mount::Mount, id::UInt64, body)
         if wants(FATTR.fh) truncate(mount.streams[request.fh], request.size) else truncate(hdl, request.size) end
     end
     if wants(FATTR.atime | FATTR.mtime)
-        kept = stat(hdl).mtime
+        kept = mtime(stat(hdl))
         moment(set, now, secs, nsecs) = if !wants(set) kept elseif wants(now) time() else secs + nsecs / 1e9 end
         utime(hdl, moment(FATTR.atime, FATTR.atimenow, request.atime, request.atimensec), moment(FATTR.mtime, FATTR.mtimenow, request.mtime, request.mtimensec))
     end

@@ -175,6 +175,48 @@ end
     end
 end
 
+struct Shelf <: Paths.AbstractFilesystem{Paths.PathHandle{Shelf, PosixPath}}
+    books::Dict{String, String}
+end
+
+function Base.stat(shelf::Shelf, path::PosixPath)
+    String(path) == "/" && return Paths.FileStatus(:directory)
+    book = get(shelf.books, String(basename(path)), nothing)
+    if isnothing(book) || parent(path) != P("/") Paths.FileStatus(:absent) else Paths.FileStatus(:file; size = ncodeunits(book), mtime = 7.5) end
+end
+Base.open(shelf::Shelf, path::PosixPath; kwargs...) = IOBuffer(shelf.books[String(basename(path))])
+function Paths.children(shelf::Shelf, path::PosixPath)
+    String(path) == "/" || return
+    [Paths.FilePath(shelf, P("/" * name)) for name in sort!(collect(keys(shelf.books)))]
+end
+
+@testset "what a path is, as a filesystem tells it" begin
+    file, dir, link, absent = Paths.FileStatus(:file; size = 3, mtime = 2.5), Paths.FileStatus(:directory), Paths.FileStatus(:link), Paths.FileStatus(:absent)
+    @test isfile(file) && !isdir(file) && !islink(file) && ispath(file) && filesize(file) == 3 && mtime(file) == ctime(file) == 2.5
+    @test isdir(dir) && !isfile(dir) && islink(link) && !ispath(absent) && !isfile(absent) && !isdir(absent)
+    @test uperm(file) == 0x06 && gperm(file) == operm(file) == 0x04 && uperm(dir) == 0x07 && filemode(link) & 0o777 == 0o777
+    @test uperm(Paths.FileStatus(:file; permissions = 0o400)) == 0x04 && !issetuid(file) && !issticky(dir)
+    @test isnothing(Paths.fileid(file)) && file isa Paths.AbstractStatus
+    @test_throws ArgumentError Paths.FileStatus(:socket)
+    memory = Paths.root(Paths.MemoryFilesystem())
+    write(p"$memory/a", "x"); hardlink(p"$memory/a", p"$memory/b"); write(p"$memory/c", "x")
+    @test Paths.fileid(stat(p"$memory/a")) == Paths.fileid(stat(p"$memory/b")) != Paths.fileid(stat(p"$memory/c"))
+    @test Paths.fileid(stat(p"$memory/a")) isa Tuple{UInt, UInt} && isnothing(Paths.fileid(stat(p"$memory/nope")))
+    shelf = Shelf(Dict("moby" => "call me", "emma" => "handsome"))
+    books = Paths.root(shelf)
+    @test stat(p"$books/moby") isa Paths.FileStatus && isfile(p"$books/moby") && isdir(books) && !ispath(p"$books/nope") && !ispath(p"$books/moby/x")
+    @test filesize(p"$books/moby") == 7 && mtime(p"$books/emma") == 7.5 && read(p"$books/emma", String) == "handsome" && readdir(books) == ["emma", "moby"]
+    @test_throws Paths.MissingPath filesize(p"$books/nope")
+    @test filesize(handle(p"$books/moby")) == 7 && !samefile(handle(p"$books/moby"), handle(p"$books/moby"))
+    @test mapreducepath(_ -> 0, filesize, +, books) == 15 && !ismount(books)
+    cp(books, p"$memory/shelf")
+    @test read(p"$memory/shelf/moby", String) == "call me" && readdir(p"$memory/shelf") == ["emma", "moby"]
+    merged = Paths.root(Paths.MergedFilesystem(Paths.filesystem(memory), shelf))
+    @test readdir(merged) == ["a", "b", "c", "emma", "moby", "shelf"] && filesize(p"$merged/emma") == 8 && read(p"$merged/moby", String) == "call me"
+    @test stat(p"$merged/emma") isa Base.Filesystem.StatStruct && isfile(p"$merged/emma") && mtime(p"$merged/emma") == 7.5
+    @test read(p"$(Paths.root(Paths.ReadOnlyFilesystem(shelf)))/emma", String) == "handsome"
+end
+
 @testset "how an operation fails" begin
     memory = Paths.MemoryFilesystem()
     filesystems = Any[Paths.root(memory), Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))]

@@ -35,6 +35,9 @@ member(f::F, fs::UnionFilesystem, index::Int, arguments::Vararg{Any, N}) where {
 
 present(member::AbstractFilesystem, path::PlainPath) = ispath(lstat(member, path))
 
+# What a member tells of `path`, as the record that a union keeps of whatever kind of status its members give
+status(member::AbstractFilesystem, path::PlainPath) = posixstat(lstat(member, path), String(path))
+
 whiteout(path::P) where {P <: PlainPath} = joinpath(parent(path), P(WHITEOUT * basename(path)))
 
 # Some of the members of a union, by index, in the order that they lie
@@ -73,7 +76,7 @@ struct Reached{P <: PlainPath}
     below::Layers
 end
 
-Reached(fs::UnionFilesystem, root::PlainPath) = Reached(root, Layers(), 1, member(lstat, fs, 1, root), uppermost(length(members(fs))))
+Reached(fs::UnionFilesystem, root::PlainPath) = Reached(root, Layers(), 1, member(status, fs, 1, root), uppermost(length(members(fs))))
 
 # `name` within `dir`, among the members `above` that make that directory up, each of which is asked for it once
 function Reached(fs::UnionFilesystem, above::Layers, dir::P, name::Union{String, SubString{String}}) where {P <: PlainPath}
@@ -82,7 +85,7 @@ function Reached(fs::UnionFilesystem, above::Layers, dir::P, name::Union{String,
     for index in above
         marked = marks(fs, index)
         iszero(holder) && marked && startswith(name, WHITEOUT) && break
-        st = member(lstat, fs, index, path)
+        st = member(status, fs, index, path)
         if !ispath(st)
             marked && member(present, fs, index, joinname(dir, WHITEOUT * name)) && break
             continue

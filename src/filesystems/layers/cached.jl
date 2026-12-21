@@ -18,17 +18,17 @@ struct CachedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, C <: A
 end
 
 # Open the copy of the file that `st` is of, making one first from `source` if there is none that is current
-function cached(source::Fn, layer::CachedFilesystem, st::Base.Filesystem.StatStruct; kwargs...) where {Fn}
-    iszero(st.inode) && return source()
-    file, copy = (UInt(st.device), UInt(st.inode)), joinpath(layer.cache, typeof(layer.cache.path)(string(st.device, '-', st.inode)))
-    @lock layer.lock if get(layer.copied, file, nothing) != (st.mtime, st.size)
+function cached(source::Fn, layer::CachedFilesystem, st::Status; kwargs...) where {Fn}
+    file = @something fileid(st) return source()
+    copy, version = joinpath(layer.cache, typeof(layer.cache.path)(string(first(file), '-', last(file)))), (mtime(st), Int64(filesize(st)))
+    @lock layer.lock if get(layer.copied, file, nothing) != version
         from = source()
         try
             open(to -> write(to, from), copy; write = true, create = true, truncate = true)
         finally
             close(from)
         end
-        layer.copied[file] = (st.mtime, st.size)
+        layer.copied[file] = version
     end
     open(copy; kwargs...)
 end
