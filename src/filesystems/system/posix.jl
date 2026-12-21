@@ -186,15 +186,15 @@ end
 """
     DirReader
 
-Single-pass iterator over the entries of the directory `dir` (relative to the
-root of the traversal); closed once exhausted or by `close`. Iterating a
-still-open reader again rewinds it.
+Single-pass iterator over the entries of the directory `dir`; closed once
+exhausted or by `close`. Iterating a still-open reader again rewinds it.
 
-An entry keeps its name and type for good, and can be opened or queried for
-as long as its reader is open.
+`dir` is an absolute path when the listing began from a path, and a path from
+the handle when it began from a handle. An entry is opened and queried from
+the reader's descriptor while the reader is open, and by `dir` after.
 """
 mutable struct DirReader
-    const dir::LocalFilepath
+    const dir::Union{LocalFilepath, LocalRelpath}
     const fd::RawFD
     const stream::DirStream
     const buf::Memory{UInt8}
@@ -203,7 +203,7 @@ mutable struct DirReader
     len::Int
 end
 
-DirReader(fd::RawFD, dir::LocalFilepath) = # a finalizer must not take the pool lock, so it drops its buffer instead
+DirReader(fd::RawFD, dir::Union{LocalFilepath, LocalRelpath}) = # a finalizer must not take the pool lock, so it drops its buffer instead
     finalizer(reader -> release(reader, false), DirReader(dir, fd, dirstream(fd), acquirebuffer(), true, 0, 0))
 
 Base.isopen(reader::DirReader) = reader.open
@@ -226,9 +226,9 @@ end
     DirEntry
 
 An entry of a directory being read by a `DirReader`: a name and `d_type`
-within a known directory. `relpath(entry)` gives its path relative to the root
-of the traversal, and `parent(entry)` its directory likewise. It converts to
-the `LocalFilepath` of where it is.
+within a known directory. `parent(entry)` is that directory and
+`joinpath(entry)` the entry's own path, each absolute or from the handle that
+the listing began from. It converts to the `LocalFilepath` of where it is.
 """
 struct DirEntry <: AbstractResolvable{LocalFileHandle}
     reader::DirReader
@@ -236,39 +236,40 @@ struct DirEntry <: AbstractResolvable{LocalFileHandle}
     type::UInt8
 end
 
-function dirfd(entry::DirEntry)
-    isopen(entry.reader) ||
-        throw(ArgumentError(string("The directory that the entry $(entry.name) was read from has been closed. ",
-                                   "Use the entry while iterating `children`, or keep its path with `convert`.")))
-    entry.reader.fd
+# The descriptor and name to reach an entry by: its reader's while that is open, and its path's after
+function target(entry::DirEntry)
+    isopen(entry.reader) && return entry.reader.fd, entry.name
+    path = joinpath(entry)
+    dirfd(base(path)), String(path.path)
 end
 
-Base.convert(::Type{LocalFilepath}, entry::DirEntry) = joinname(descriptorpath(dirfd(entry)), entry.name)
+Base.convert(::Type{LocalFilepath}, entry::DirEntry) = convert(LocalFilepath, joinpath(entry))
 
 Base.basename(entry::DirEntry) = entry.name
-relpath(entry::DirEntry) = joinname(entry.reader.dir, entry.name)
 Base.parent(entry::DirEntry) = entry.reader.dir
+Base.joinpath(entry::DirEntry, rest::PosixPath...) = joinpath(joinname(entry.reader.dir, entry.name), rest...)
 handle(entry::DirEntry; read::Bool = false, write::Bool = false) =
-    openat(dirfd(entry), entry.name, accessflags(read, write))
-Base.open(entry::DirEntry; kwargs...) = openio(dirfd(entry), entry.name; kwargs...)
+    openat(target(entry)..., accessflags(read, write))
+Base.open(entry::DirEntry; kwargs...) = openio(target(entry)...; kwargs...)
 
 function Base.show(io::IO, entry::DirEntry)
     print(io, "DirEntry(")
-    show(io, relpath(entry))
+    show(io, LocalFilepath(joinpath(entry).path))
     print(io, ')')
 end
 
-function opendir(dirfd::RawFD, name, dir::LocalFilepath)
+function opendir(dirfd::RawFD, name, dir::Union{LocalFilepath, LocalRelpath})
     fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd, dir)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || throw(SystemError("openat"))
     nothing
 end
 
-children(::LocalFilesystem, path::PosixPath) = opendir(RawFD(AT_FDCWD), path, LocalFilepath("."))
-children(dir::LocalFileHandle, path::PosixPath) = opendir(dirfd(dir), path, LocalFilepath(path))
-children(dir::LocalFileHandle) = opendir(dirfd(dir), ".", LocalFilepath("."))
-children(entry::DirEntry) = opendir(dirfd(entry), entry.name, relpath(entry))
+children(::LocalFilesystem, path::PosixPath) =
+    opendir(RawFD(AT_FDCWD), path, if isabsolute(path) LocalFilepath(path) else joinpath(LocalFilepath(pwd()), path) end)
+children(dir::LocalFileHandle, path::PosixPath) = opendir(dirfd(dir), path, RelativePath(dir, path))
+children(dir::LocalFileHandle) = children(dir, PosixPath("."))
+children(entry::DirEntry) = opendir(target(entry)..., joinpath(entry))
 
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
@@ -333,8 +334,8 @@ for (func, dtval) in ((:isfifo, :fifo),
     end
 end
 
-Base.stat(entry::DirEntry) = statat(dirfd(entry), entry.name, 0, "<DirEntry>")
-Base.lstat(entry::DirEntry) = statat(dirfd(entry), entry.name, AT_SYMLINK_NOFOLLOW, "<DirEntry>")
+Base.stat(entry::DirEntry) = statat(target(entry)..., 0, "<DirEntry>")
+Base.lstat(entry::DirEntry) = statat(target(entry)..., AT_SYMLINK_NOFOLLOW, "<DirEntry>")
 
 # Mutation
 
@@ -435,5 +436,5 @@ end
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::LocalFileHandle) = handleaccess(dirfd(hdl), $mode)
     @eval Base.$f(base::LocalBase, path::PosixPath) = accessat(dirfd(base), path, $mode, 0)
-    @eval Base.$f(entry::DirEntry) = accessat(dirfd(entry), entry.name, $mode, 0)
+    @eval Base.$f(entry::DirEntry) = accessat(target(entry)..., $mode, 0)
 end

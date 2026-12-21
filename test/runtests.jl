@@ -123,8 +123,21 @@ end
         kept = only(collect(Paths.children(p"$hdl/sub")))
         @test basename(kept) == "a b.txt" && isfile(kept)
         @test sprint(show, kept) == "DirEntry(p\"sub/a b.txt\")"
-        POSIX && @test_throws "has been closed" String(kept)
-        POSIX && @test_throws "has been closed" stat(kept)
+        if POSIX # an entry outlives its reader, by the path or handle that the listing began from
+            @test String(kept) == file && filesize(kept) == 1
+            @test open(io -> read(io, String), kept) == "x" && read(handle(kept; read = true), String) == "x"
+            @test joinpath(kept) == within && parent(kept) == p"$hdl/sub"
+            listed = only(collect(Paths.children(parse(Paths.LocalFilepath, joinpath(dir, "sub")))))
+            @test joinpath(listed) == parse(Paths.LocalFilepath, file) && filesize(listed) == 1
+            @test only(map(basename, Paths.children(only(e for e in collect(Paths.children(hdl)) if isdir(e))))) == "a b.txt"
+            cd(dir) do
+                near = only(collect(Paths.children(p"sub")))
+                @test isabsolute(joinpath(near)) && String(near) == file
+            end
+            close(hdl)
+            @test_throws "has been closed" stat(kept)
+            @test filesize(listed) == 1
+        end
         close(hdl)
         @test_throws ArgumentError String(hdl)
     end
@@ -499,14 +512,14 @@ if POSIX
             @test length(collect(reader)) == 5
             Sys.islinux() && @test openfds() == fds + 1
             @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
-            @test sort(map(e -> String(Paths.relpath(e)), Paths.children(root))) == sort(readdir(d))
-            @test all(e -> String(parent(e)) == ".", Paths.children(root))
-            @test sort(map(e -> String(Paths.relpath(e)), Paths.children(h))) == sort(readdir(d))
-            @test only(String(Paths.relpath(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub/b.txt"
-            @test only(String(parent(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub"
+            @test sort(map(e -> String(joinpath(e)), Paths.children(root))) == sort(readdir(d; join = true))
+            @test all(e -> parent(e) == root, Paths.children(root))
+            @test sort(map(e -> String(joinpath(e).path), Paths.children(h))) == sort(readdir(d))
+            @test only(joinpath(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == p"$h/sub/b.txt"
+            @test only(parent(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == p"$h/sub"
             @test only(sprint(show, x) for x in Paths.children(h) if bname(x) == "sub") == "DirEntry(p\"sub\")"
             found = Paths.LocalFilepath[]
-            mapreducepath(Returns(nothing), e -> (isfile(e) && endswith(bname(e), ".txt") && push!(found, joinpath(root, Paths.relpath(e))); nothing), (_, _) -> nothing, root)
+            mapreducepath(Returns(nothing), e -> (isfile(e) && endswith(bname(e), ".txt") && push!(found, joinpath(e)); nothing), (_, _) -> nothing, root)
             @test sort(String.(found)) == [joinpath(d, "a.txt"), joinpath(d, "sub", "b.txt")]
             @test bname(first(collect(Paths.children(h)))) in readdir(d)
             kinds = Dict(bname(e) => (isdir(e), islink(e), isfile(e)) for e in Paths.children(h))
@@ -532,7 +545,7 @@ if POSIX
             @test read(located("sub", "b.txt"), String) == read(Paths.RelativePath(sub, P("b.txt")), String) == "yy"
             @test open(io -> read(io, String), lfs, pure("a.txt")) == open(io -> read(io, String), h, P("a.txt")) == "x"
             @test map(bname, Paths.children(lfs, pure("sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
-            @test only(String(Paths.relpath(e)) for e in Paths.children(Paths.RelativePath(h, P("sub")))) == "sub/b.txt"
+            @test only(joinpath(e) for e in Paths.children(Paths.RelativePath(h, P("sub")))) == p"$h/sub/b.txt"
             @test !ispath(stat(located("nope")))
             @test_throws ArgumentError Paths.RelativePath(h, pure("a.txt"))
             @test Paths.RelativePath(h, P("a.txt")) isa Paths.LocalRelpath
@@ -586,9 +599,13 @@ end
     @test mapreducepath(_ -> 1, +, h) == 7
     @test sprint(show, h) == "Paths.handle(Paths.MemoryFilepath(\"/\"))"
     @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
-    @test sort(map(e -> String(Paths.relpath(e)), Paths.children(root))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
-    @test all(e -> String(parent(e)) == ".", Paths.children(root))
-    @test only(String(Paths.relpath(e)) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "sub/b.txt"
+    @test sort(map(e -> String(joinpath(e)), Paths.children(root))) == ["/a.txt", "/empty", "/linkdir", "/linkfile", "/sub"]
+    @test all(e -> parent(e) == root, Paths.children(root))
+    @test only(joinpath(e) for e in Paths.children(M("/sub"))) == M("/sub/b.txt")
+    @test read(only(joinpath(e) for x in Paths.children(root) if bname(x) == "sub" for e in Paths.children(x)), String) == "yy"
+    @test only(joinpath(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == Paths.RelativePath(h, P("sub/b.txt"))
+    @test only(parent(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == Paths.RelativePath(h, P("sub"))
+    @test only(joinpath(e, P("more")) for e in Paths.children(M("/sub"))) == M("/sub/b.txt/more")
     @test only(sprint(show, e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "MemoryDirEntry(Paths.MemoryFilepath(\"sub/b.txt\"))"
     @test isnothing(Paths.children(handle(M("/a.txt"))))
     @test isnothing(Paths.children(M("/linkfile")))
@@ -616,8 +633,8 @@ end
     @test open(io -> read(io, String), Paths.RelativePath(sub, P("b.txt"))) == "yy"
     @test open(io -> read(io, String), handle(Paths.RelativePath(sub, P("../a.txt")))) == "x"
     @test map(bname, Paths.children(Paths.RelativePath(h, P("sub")))) == ["b.txt"]
-    @test String(parent(only(Paths.children(Paths.RelativePath(h, P("sub")))))) == "sub"
-    @test String(Paths.relpath(only(Paths.children(Paths.RelativePath(h, P("sub")))))) == "sub/b.txt"
+    @test parent(only(Paths.children(Paths.RelativePath(h, P("sub"))))) == Paths.RelativePath(h, P("sub"))
+    @test joinpath(only(Paths.children(Paths.RelativePath(h, P("sub"))))) == Paths.RelativePath(h, P("sub/b.txt"))
     @test_throws ArgumentError Paths.RelativePath(sub, P("/a.txt"))
     @test Paths.RelativePath(sub, P("b.txt")) isa Paths.MemoryRelpath
     @test filesize(handle(fs, P("/sub/b.txt"))) == filesize(handle(sub, P("b.txt"))) == 2

@@ -44,6 +44,7 @@ filesystem(entry::LayerEntry) = entry.layer
 
 outer(layer::LayerFilesystem, hdl::AbstractFileHandle) = LayerHandle(layer, hdl)
 outer(layer::LayerFilesystem, path::FilePath) = FilePath(layer, path.path)
+outer(layer::LayerFilesystem, path::RelativePath) = RelativePath(outer(layer, path.parent), path.path)
 outer(::LayerFilesystem, ::Nothing) = nothing
 outer(layer::LayerFilesystem, entries) = Iterators.map(entry -> LayerEntry(layer, entry), entries)
 
@@ -87,7 +88,7 @@ Base.close(hdl::LayerHandle) = close(hdl.handle)
 
 Base.basename(entry::LayerEntry) = basename(entry.entry)
 Base.parent(entry::LayerEntry) = outer(entry.layer, parent(entry.entry))
-relpath(entry::LayerEntry) = outer(entry.layer, relpath(entry.entry))
+Base.joinpath(entry::LayerEntry, rest::PlainPath{Unhandleable}...) = outer(entry.layer, joinpath(entry.entry, rest...))
 
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev, :filemode, :filesize, :mtime, :ctime)
     @eval Base.$f(entry::LayerEntry) = $f(entry.entry)

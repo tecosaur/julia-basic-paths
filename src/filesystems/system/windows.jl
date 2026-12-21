@@ -417,8 +417,8 @@ end
     DirEntry
 
 An entry of a directory being read by a `DirReader`: a name and the file
-attributes reported for it. `relpath(entry)` gives its path relative to the
-root of the traversal, `parent(entry)` its directory, and `handle(entry)`
+attributes reported for it. `parent(entry)` gives its directory,
+`joinpath(entry)` its own path, and `handle(entry)`
 opens it relative to the pinned directory handle, so no path component above
 it is re-resolved from the root.
 """
@@ -429,15 +429,15 @@ struct DirEntry <: AbstractResolvable{LocalFileHandle}
 end
 
 Base.basename(entry::DirEntry) = entry.name
-relpath(entry::DirEntry) = joinname(entry.reader.dir, entry.name)
 Base.parent(entry::DirEntry) = entry.reader.dir
+Base.joinpath(entry::DirEntry, rest::WindowsPath...) = joinpath(joinname(entry.reader.dir, entry.name), rest...)
 target(entry::DirEntry) = entry.reader.fd, transcode(UInt16, entry.name)
 handle(entry::DirEntry; read::Bool = false, write::Bool = false) = openat(target(entry)..., access(read, write))
 Base.open(entry::DirEntry; kwargs...) = openio(entry.reader.fd, entry.name; kwargs...)
 
 Base.convert(::Type{LocalFilepath}, entry::DirEntry) = joinname(LocalFilepath(WindowsPath(finalpath(entry.reader.fd))), entry.name)
 
-Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", relpath(entry), ')')
+Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", joinpath(entry), ')')
 
 donewith(reader::DirReader) = close(reader)
 
@@ -445,7 +445,7 @@ opendir(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, dir::L
     DirReader(ntopen(root, wname, DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS), dir)
 
 children(base::LocalBase, path::WindowsPath) = opendir(target(base, path)..., LocalFilepath(path))
-children(entry::DirEntry) = opendir(target(entry)..., relpath(entry))
+children(entry::DirEntry) = opendir(target(entry)..., joinpath(entry))
 # An empty name relative to the handle reopens the pinned directory itself (verified; rejected for file objects)
 children(hdl::LocalFileHandle) = (checkopen(hdl); opendir(hdl.fd, UInt16[], convert(LocalFilepath, hdl)))
 

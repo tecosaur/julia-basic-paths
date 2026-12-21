@@ -54,6 +54,7 @@ function Base.parent(path::FilePath)
     FilePath(path.fs, pure)
 end
 
+Base.joinpath(path::FilePath) = path
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
 Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 

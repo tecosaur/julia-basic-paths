@@ -78,6 +78,8 @@ function joinname(dir::LocalFilepath, name::AbstractString)
     LocalFilepath(PlatformPath(GenericPlainPath{PlatformPath}(out, gdir.rootsep, if sep > gdir.rootsep sep else 0 end)))
 end
 
+joinname(dir::LocalRelpath, name::AbstractString) = RelativePath(dir.parent, joinname(LocalFilepath(dir.path), name).path)
+
 # How the system can resolve `path` with `root` as its root, if it can
 openinroot(::LocalFileHandle, ::AbstractString) = nothing
 

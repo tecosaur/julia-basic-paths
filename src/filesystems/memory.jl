@@ -280,39 +280,39 @@ handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = fals
     MemoryDirEntry
 
 An entry of a directory of a `MemoryFilesystem`, as it was named when listed.
-`relpath(entry)` gives its path relative to the root of the traversal, and
-`parent(entry)` its directory likewise.
+`parent(entry)` is that directory and `joinpath(entry)` the entry's own path,
+each absolute or from the handle that the listing began from.
 """
 struct MemoryDirEntry <: AbstractResolvable{MemoryFileHandle}
     node::Node
     name::String
-    dir::MemoryFilepath
+    dir::Union{MemoryFilepath, RelativePath{MemoryFileHandle, PosixPath}}
 end
 
-filesystem(entry::MemoryDirEntry) = entry.dir.fs
+filesystem(entry::MemoryDirEntry) = filesystem(base(entry.dir))
 Base.basename(entry::MemoryDirEntry) = entry.name
-relpath(entry::MemoryDirEntry) = joinpath(entry.dir, PosixPath(basename(entry)))
 Base.parent(entry::MemoryDirEntry) = entry.dir
+Base.joinpath(entry::MemoryDirEntry, rest::PosixPath...) = joinpath(entry.dir, PosixPath(entry.name), rest...)
 handle(entry::MemoryDirEntry; read::Bool = false, write::Bool = false) =
     MemoryFileHandle(filesystem(entry), resolve(filesystem(entry), entry.node), true)
 
 function Base.show(io::IO, entry::MemoryDirEntry)
     print(io, "MemoryDirEntry(")
-    show(io, relpath(entry))
+    show(io, FilePath(filesystem(entry), joinpath(entry).path))
     print(io, ')')
 end
 
-function entries(fs::MemoryFilesystem, node::Node, dir::MemoryFilepath)
+function entries(fs::MemoryFilesystem, node::Node, dir::Union{MemoryFilepath, RelativePath{MemoryFileHandle, PosixPath}})
     @lock fs.lock begin
         isdirectory(live(node)) || return
         [MemoryDirEntry(child, name, dir) for (name, child) in members(node)]
     end
 end
 
-children(fs::MemoryFilesystem, path::PosixPath) = entries(fs, locate(fs, path), MemoryFilepath(fs, pseudoself(PosixPath)))
-children(hdl::MemoryFileHandle, path::PosixPath) = entries(hdl.fs, locate(hdl, path), FilePath(hdl.fs, path))
-children(hdl::MemoryFileHandle) = (checkopen(hdl); entries(hdl.fs, hdl.node, MemoryFilepath(hdl.fs, pseudoself(PosixPath))))
-children(entry::MemoryDirEntry) = entries(filesystem(entry), resolve(filesystem(entry), entry.node), relpath(entry))
+children(fs::MemoryFilesystem, path::PosixPath) = entries(fs, locate(fs, path), FilePath(fs, path))
+children(hdl::MemoryFileHandle, path::PosixPath) = entries(hdl.fs, locate(hdl, path), RelativePath(hdl, path))
+children(hdl::MemoryFileHandle) = (checkopen(hdl); entries(hdl.fs, hdl.node, RelativePath(hdl, PosixPath(pseudoself(PosixPath)))))
+children(entry::MemoryDirEntry) = entries(filesystem(entry), resolve(filesystem(entry), entry.node), joinpath(entry))
 
 # Stat
 
