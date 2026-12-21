@@ -1381,7 +1381,8 @@ end
     @test Paths.joinname(Paths.MemoryFilepath(memory, "/a"), "c") == Paths.MemoryFilepath(memory, "/a/c")
 end
 
-@testset "a union asks each member as its own type" begin
+# A union takes paths of one type, and these are POSIX ones over a local directory
+POSIX && @testset "a union asks each member as its own type" begin
     mktempdir() do dir
         write(joinpath(dir, "below.txt"), "below")
         symlink("below.txt", joinpath(dir, "link"))
@@ -1970,7 +1971,7 @@ if Sys.iswindows()
         @test mapreducepath(_ -> 1, +, dir) == 5         # all nodes: dir, sub, 3 files
 
         run(`cmd /c rmdir $link`)    # the junction only; its target is `tmp`
-        close(first(entries).reader) # release the pinned handles before cleanup
+        close(first(entries).dir)    # release the pinned handles before cleanup
         GC.gc()                      # finalize the readers created inside mapreducepath
     end
 
@@ -1986,7 +1987,7 @@ if Sys.iswindows()
         @test isreadable(ph) # attribute-only handle: the file is still readable
         @test !iswritable(ph)
         close(ph)
-        @test_throws SystemError open(p; write = true)
+        @test_throws Paths.PermissionDenied open(p; write = true)
     end
 end
 
@@ -2009,15 +2010,15 @@ Sys.iswindows() && @testset "windows mutation, metadata and links" begin
         root = parse(Paths.LocalFilepath, d)
         W(s) = joinpath(root, WindowsPath(s))
         @test mkdir(W("dir")) == W("dir") && isdir(W("dir"))
-        @test_throws SystemError mkdir(W("dir"))
+        @test_throws Paths.ExistingPath mkdir(W("dir"))
         write(W("dir\\f.txt"), "one")
         dir = handle(W("dir"))
         beneath(s) = Paths.RelativePath(dir, WindowsPath(s))
         touch(beneath("t"))
         @test isfile(W("dir\\t")) && read(beneath("f.txt"), String) == "one"
         @test Base.rename(beneath("t"), W("moved")) == W("moved") && !ispath(W("dir\\t")) && isfile(W("moved"))
-        @test_throws SystemError Base.rename(W("moved"), W("dir\\f.txt"); replace = false)
-        @test_throws SystemError open(W("moved"); write = true, create = true, exclusive = true)
+        @test_throws Paths.ExistingPath Base.rename(W("moved"), W("dir\\f.txt"); replace = false)
+        @test_throws Paths.ExistingPath open(W("moved"); write = true, create = true, exclusive = true)
         hardlink(W("dir\\f.txt"), beneath("hard"))
         @test read(W("dir\\hard"), String) == "one" && stat(W("dir\\hard")).nlink == 2
         cp(W("dir\\f.txt"), W("copy.txt")); mv(W("copy.txt"), W("dir\\copy.txt"))
