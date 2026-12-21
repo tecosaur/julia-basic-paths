@@ -1176,6 +1176,29 @@ end
     end
 end
 
+@testset "a jail takes an entry's kind from the listing" begin
+    counting = Paths.CountingFilesystem(Paths.MemoryFilesystem())
+    inner = Paths.root(counting)
+    mkdir(p"$inner/dir"); write(p"$inner/file", "abc"); symlink(P("file"), p"$inner/link")
+    jail = Paths.JailedFilesystem(inner)
+    listed = Dict(String(basename(entry)) => entry for entry in Paths.children(Paths.root(jail)))
+    asked(f) = (empty!(counting.calls); f(); sum(values(counting.calls); init = 0))
+    @test asked(() -> @test isdir(listed["dir"]) && !isfile(listed["dir"]) && !islink(listed["dir"])) == 0
+    @test asked(() -> @test isfile(listed["file"]) && !isdir(listed["file"]) && islink(listed["link"])) == 0
+    @test asked(() -> @test isfile(listed["link"]) && !isdir(listed["link"])) > 0
+    @test filesize(listed["file"]) == filesize(listed["link"]) == 3
+    for entry in Paths.children(inner)
+        @test Paths.listedkind(entry) == filemode(lstat(entry)) & 0o170000
+    end
+    POSIX && mktempdir() do dir
+        mkdir(joinpath(dir, "dir")); write(joinpath(dir, "file"), "abc"); symlink("file", joinpath(dir, "link"))
+        for entry in Paths.children(parse(Paths.LocalFilepath, dir))
+            @test something(Paths.listedkind(entry), filemode(lstat(entry)) & 0o170000) == filemode(lstat(entry)) & 0o170000
+        end
+    end
+    @test isnothing(Paths.listedkind(first(Paths.children(Paths.root(Paths.MergedFilesystem(counting))))))
+end
+
 @testset "a union asks each member as its own type" begin
     mktempdir() do dir
         write(joinpath(dir, "below.txt"), "below")

@@ -1,3 +1,5 @@
+using Base.Filesystem: S_IFMT, S_IFDIR, S_IFREG, S_IFLNK, S_IFIFO, S_IFSOCK, S_IFCHR, S_IFBLK
+
 """
     JailedFilesystem(root::Path) <: LayerFilesystem
 
@@ -163,7 +165,7 @@ children(hdl::LayerHandle{<:JailedFilesystem{F, H, P}}) where {F, H, P} = childr
     JailEntry
 
 An entry of a directory of a jail: the entry that the filesystem within gave,
-and a handle to the directory it is in. What it is in itself is asked of that
+and a handle to the directory it is in. What it is in itself is as the listing told, or else asked of that
 entry, with no link followed. Whatever would follow a link (what it leads to,
 opening it, listing it) is resolved from the directory as any path of the jail
 is, so an entry that is a link leads no further than the jail does.
@@ -181,15 +183,25 @@ Base.joinpath(entry::JailEntry{<:JailedFilesystem{F, H, P}}, rest::P...) where {
 Base.show(io::IO, entry::JailEntry) = print(io, "JailEntry(", repr(String(basename(entry))), ')')
 
 Base.lstat(entry::JailEntry) = lstat(entry.entry)
-Base.islink(entry::JailEntry) = islink(entry.entry)
 
 function Base.stat(entry::JailEntry)
     st = lstat(entry)
     if islink(st) stat(joinpath(entry)) else st end
 end
 
-for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
-    @eval Base.$f(entry::JailEntry) = $f(stat(entry))
+Base.ispath(entry::JailEntry) = ispath(stat(entry))
+
+# The kind of the entry itself, which asks nothing where the listing told it
+ownkind(entry::JailEntry) = @something listedkind(entry.entry) UInt16(filemode(lstat(entry)) & S_IFMT)
+
+Base.islink(entry::JailEntry) = ownkind(entry) == S_IFLNK
+
+for (f, asked) in ((:isdir, S_IFDIR), (:isfile, S_IFREG), (:isfifo, S_IFIFO), (:issocket, S_IFSOCK), (:ischardev, S_IFCHR), (:isblockdev, S_IFBLK))
+    @eval function Base.$f(entry::JailEntry)
+        kind = ownkind(entry)
+        kind == S_IFLNK && return $f(stat(joinpath(entry)))
+        kind == $asked
+    end
 end
 
 for f in (:filemode, :filesize, :mtime, :ctime)

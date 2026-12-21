@@ -269,6 +269,9 @@ end
 entrynames(::Nothing) = String[]
 donewith(entries) = nothing
 
+# The kind of an entry as the listing of its directory told it, in the bits of a mode (`S_IFDIR` and the like), if it did
+listedkind(entry) = nothing
+
 """
     removetree(base, path)
 

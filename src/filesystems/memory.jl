@@ -1,4 +1,4 @@
-using Base.Filesystem: S_IFDIR, S_IFREG, S_IFLNK
+using Base.Filesystem: S_IFMT, S_IFDIR, S_IFREG, S_IFLNK
 
 const MAX_SYMLINK_HOPS = 40 # Linux's limit
 
@@ -341,6 +341,7 @@ Base.stat(base::MemoryBase, path::PosixPath) = statpath(base, path, true)
 Base.stat(entry::MemoryDirEntry) = statnode(filesystem(entry), resolve(filesystem(entry), entry.node), "<MemoryDirEntry>")
 Base.lstat(entry::MemoryDirEntry) = statnode(filesystem(entry), entry.node, "<MemoryDirEntry>")
 Base.islink(entry::MemoryDirEntry) = entry.node.inode.content isa PosixPath
+listedkind(entry::MemoryDirEntry) = entry.node.inode.mode & S_IFMT
 
 # What an inode is, it is for as long as it lasts, so an entry tells its kind without a `stat`, and only a link is followed to
 for (f, Content) in ((:isdir, Dict{String, Node}), (:isfile, Blocks))

@@ -319,6 +319,9 @@ const DENT_TYPES = (
 Base.islink(entry::DirEntry) =
     if entry.type == DENT_TYPES.unknown islink(lstat(entry)) else entry.type == DENT_TYPES.link end
 
+# The types of a directory entry are the kinds of a mode, twelve bits down
+listedkind(entry::DirEntry) = if entry.type != DENT_TYPES.unknown UInt16(entry.type) << 12 end
+
 for (func, dtval) in ((:isfifo, :fifo),
                       (:ischardev, :chardev),
                       (:isdir, :dir),

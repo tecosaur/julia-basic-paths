@@ -87,6 +87,7 @@ Base.isopen(hdl::LayerHandle) = isopen(hdl.handle)
 Base.close(hdl::LayerHandle) = close(hdl.handle)
 
 Base.basename(entry::LayerEntry) = basename(entry.entry)
+listedkind(entry::LayerEntry) = listedkind(entry.entry)
 Base.parent(entry::LayerEntry) = outer(entry.layer, parent(entry.entry))
 Base.joinpath(entry::LayerEntry, rest::PlainPath{Unhandleable}...) = outer(entry.layer, joinpath(entry.entry, rest...))
 
