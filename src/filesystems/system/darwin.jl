@@ -6,6 +6,7 @@ Sys.ARCH === :x86_64 &&
 const AT_FDCWD = -2
 const AT_SYMLINK_NOFOLLOW = 0x0020
 const AT_REMOVEDIR = 0x0080
+const F_DUPFD_CLOEXEC = 67
 const O_PATH = JL_O_RDONLY
 const O_LINK = 0x00200000 # `O_SYMLINK`: `O_NOFOLLOW` would refuse a symbolic link, where this opens it
 
@@ -76,13 +77,13 @@ end
 function reopenfd(fd::RawFD, flags::Integer)
     held = stat(fd)
     islink(held) && return (Libc.errno(Libc.ELOOP); RawFD(-1))
-    newfd = @ccall open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW)::Cint)::RawFD
+    newfd = @ccall open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW | JL_O_CLOEXEC)::Cint)::RawFD
     if reinterpret(Int32, newfd) >= 0
         samefile(held, stat(newfd)) && return newfd
         @ccall close(newfd::RawFD)::Cint
     end
     flags == JL_O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
-    shared = @ccall dup(fd::RawFD)::RawFD
+    shared = @ccall fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
     @ccall lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
     shared
 end

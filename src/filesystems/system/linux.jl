@@ -67,7 +67,7 @@ closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 procpath(fd::RawFD) = string("/proc/self/fd/", reinterpret(Int32, fd))
 
-reopenfd(fd::RawFD, flags::Integer) = @ccall open(procpath(fd)::Cstring, flags::Cint)::RawFD
+reopenfd(fd::RawFD, flags::Integer) = @ccall open(procpath(fd)::Cstring, (flags | JL_O_CLOEXEC)::Cint)::RawFD
 handlepath(fd::RawFD) = readlink(procpath(fd))
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
 handlelink(fd::RawFD) = readlinkat(fd, "")
@@ -93,10 +93,9 @@ end
 
 function openinroot(root::LocalFileHandle, path::String)
     OPENAT2_AVAILABLE[] || return
-    flags = O_PATH | JL_O_CLOEXEC
-    fd = @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, Ref(OpenHow(flags, 0, RESOLVE_IN_ROOT))::Ref{OpenHow},
-                        sizeof(OpenHow)::Csize_t)::Clong
-    fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), flags, true))
+    how = Ref(OpenHow(O_PATH | JL_O_CLOEXEC, 0, RESOLVE_IN_ROOT))
+    fd = @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
+    fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), O_PATH, true))
     Libc.errno() in (Libc.ENOSYS, Libc.EPERM) || throw(SystemError("openat2", Libc.errno(), path))
     OPENAT2_AVAILABLE[] = false # before Linux 5.6, or refused by a sandbox
     nothing

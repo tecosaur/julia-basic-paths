@@ -49,7 +49,7 @@ closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 # Asked to open a symbolic link itself, FreeBSD answers EMLINK where the others answer ELOOP
 function reopenfd(fd::RawFD, flags::Integer)
-    newfd = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH)::Cint; 0::Cint)::RawFD
+    newfd = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, newfd) < 0 && Libc.errno() == Libc.EMLINK && Libc.errno(Libc.ELOOP)
     newfd
 end

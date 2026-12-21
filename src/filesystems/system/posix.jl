@@ -16,7 +16,7 @@ end
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
 function openat(dirfd::RawFD, name, flags::Integer)
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; 0::Cint)::RawFD
+    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     finalizer(close, LocalFileHandle(fd, flags, true))
 end

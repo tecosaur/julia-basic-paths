@@ -130,6 +130,18 @@ end
     end
 end
 
+POSIX && @testset "a handle is not passed on to a command" begin
+    mktempdir() do dir
+        write(joinpath(dir, "file"), "x")
+        kept(hdl) = !iszero(ccall(:fcntl, Cint, (RawFD, Cint), hdl.fd, 1) & 1) # F_GETFD, FD_CLOEXEC
+        here = handle(parse(Paths.LocalFilepath, dir))
+        file = handle(p"$here/file"; read = true)
+        @test kept(here) && kept(file)
+        @test kept(Paths.reopen(file, Base.Filesystem.JL_O_WRONLY))
+        @test read(file, String) == "x"
+    end
+end
+
 @testset "where a filesystem is mounted" begin
     mem = Paths.root(Paths.MemoryFilesystem())
     mkdir(p"$mem/dir")
