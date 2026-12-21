@@ -68,6 +68,16 @@ openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 openioinroot(::LocalFileHandle, ::AbstractString; kwargs...) = nothing
 
+"""
+    cwd() -> LocalFilepath
+
+Return the working directory of the process, as an absolute path.
+
+This is the path at the time of the call. `p"."` is the relative path that
+follows the working directory as it changes.
+"""
+function cwd end
+
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()
     include("windows.jl")
@@ -91,7 +101,7 @@ Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
 Return `path` if it is absolute, and otherwise `path` joined onto the working
 directory. Symbolic links are not followed; use `realpath` for that.
 """
-Base.abspath(path::LocalFilepath) = if isabsolute(path) path else joinpath(parse(LocalFilepath, pwd()), path.path) end
+Base.abspath(path::LocalFilepath) = if isabsolute(path) path else joinpath(cwd(), path.path) end
 Base.abspath(path::LocalRelpath) = convert(LocalFilepath, path)
 
 Base.realpath(path::Union{LocalFilepath, LocalRelpath}) = handle(hdl -> convert(LocalFilepath, hdl), path)

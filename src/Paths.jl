@@ -2,7 +2,7 @@ module Paths
 
 export root, isabsolute # `parents` and `basename` are already in `Base`
 
-export @p_str, Path, PosixPath, WindowsPath, handle, AbstractFileHandle, mapreducepath, withext
+export @p_str, Path, PosixPath, WindowsPath, handle, AbstractFileHandle, mapreducepath, withext, cwd
 
 public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, FilePath, RelativePath, PathHandle, Entry
 

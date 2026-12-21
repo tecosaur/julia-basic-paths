@@ -47,10 +47,21 @@ function reopen(hdl::LocalFileHandle, flags::Integer)
     LocalFileHandle(newfd, flags, true)
 end
 
-function descriptorpath(fd::RawFD)
-    path = handlepath(fd)
+# A path as the kernel gives it: absolute, and already in the form that a `PosixPath` keeps
+function kernelpath(path::String)
     lastsep = something(findlast(==(separatorbyte(PosixPath)), codeunits(path)), 0)
     LocalFilepath(PosixPath(GenericPlainPath{PosixPath}(path, 1, ifelse(lastsep > 1, lastsep, 0))))
+end
+
+descriptorpath(fd::RawFD) = kernelpath(handlepath(fd))
+
+function cwd()
+    buf = Vector{UInt8}(undef, 256)
+    while @ccall(getcwd(buf::Ptr{UInt8}, length(buf)::Csize_t)::Ptr{UInt8}) == C_NULL
+        Libc.errno() == Libc.ERANGE || failed("cwd", "")
+        resize!(buf, 2 * length(buf))
+    end
+    kernelpath(GC.@preserve buf unsafe_string(pointer(buf)))
 end
 
 Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = (checkopen(hdl); descriptorpath(hdl.fd))

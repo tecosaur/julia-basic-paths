@@ -116,7 +116,7 @@ Convert a Win32-style path (`C:\\…`, `\\\\server\\share`) into the NT namespac
 function ntpath(path::AbstractString)
     startswith(path, "\\\\?\\") && return "\\??\\" * path[5:end] # long-path prefix
     startswith(path, "\\\\") && return "\\??\\UNC\\" * path[3:end]
-    startswith(path, '\\') && return "\\??\\" * first(pwd(), 2) * path # rooted on the current drive
+    startswith(path, '\\') && return "\\??\\" * first(String(cwd()), 2) * path # rooted on the current drive
     endswith(path, ':') && return "\\??\\" * path * '\\' # a drive's root directory: without the separator it is the volume
     "\\??\\" * path
 end
@@ -238,6 +238,16 @@ function finalpath(fd::WindowsRawSocket)
 end
 
 Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = LocalFilepath(WindowsPath(finalpath(hdl)))
+
+function cwd()
+    buf = Vector{UInt16}(undef, 261)
+    while true
+        n = @ccall "kernel32".GetCurrentDirectoryW(length(buf)::UInt32, buf::Ptr{UInt16})::UInt32
+        iszero(n) && failed("GetCurrentDirectoryW")
+        n < length(buf) && return parse(LocalFilepath, transcode(String, view(buf, 1:n)))
+        resize!(buf, n) # too small: `n` is then the length needed
+    end
+end
 
 # Through Base, because libuv also records the working directory of each drive when it changes directory
 Base.cd(dir::LocalFileHandle) = cd(finalpath(dir))

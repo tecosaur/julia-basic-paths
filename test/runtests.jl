@@ -2079,8 +2079,12 @@ end
         @test pwd() == before
         @test cd(pwd, held) == String(p"$dir/real") && pwd() == before && errno(() -> cd(p"$dir/real/file")) == Libc.ENOTDIR
         cd(p"$dir/link")
-        @test pwd() == String(p"$dir/real") && abspath(Paths.LocalFilepath(".")) == p"$dir/real"
+        @test pwd() == String(p"$dir/real") && abspath(Paths.LocalFilepath(".")) == p"$dir/real" == cwd()
+        deep = joinpath(dir, P(join(fill("a-directory-with-quite-a-long-name", 12), '/'))) # longer than the first buffer tried
+        mkpath(deep)
+        @test cd(cwd, deep) == deep && cwd() == p"$dir/real" && isabsolute(cwd())
         cd(before)
+        @test cwd() == parse(Paths.LocalFilepath, before)
     end
 end
 
