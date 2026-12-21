@@ -190,6 +190,19 @@ function Base.joinpath(a::GenericPlainPath{P}, b::GenericPlainPath{P}, c::Generi
     GenericPlainPath{P}(data, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
 end
 
+# The extension starts at the last `.` of the last segment, unless that is the segment's first byte
+function withext(path::GenericPlainPath{P}, ext::AbstractString) where {P}
+    data, name = path.data, basename(path)
+    ncodeunits(data) > path.rootsep && !isnothing(name) && name != pseudoself(P) ||
+        throw(ArgumentError("Cannot set an extension on $data: it has no file name."))
+    start = ncodeunits(data) - ncodeunits(name) + 1
+    dot = something(findlast(==(UInt8('.')), codeunits(data)), 0)
+    stem = SubString(data, 1, if dot > start dot - 1 else ncodeunits(data) end)
+    out = if isempty(ext) || startswith(ext, '.') concat(stem, String(ext)) else concat(stem, UInt8('.'), String(ext)) end
+    validate_path(P, SubString(out, start), false)
+    GenericPlainPath{P}(out, path.rootsep, path.lastsep)
+end
+
 const PathText = Union{String, SubString{String}}
 
 function concat(a::PathText, b::PathText)
@@ -275,6 +288,25 @@ pathtype(path::PlainPath{Unhandleable}) = typeof(path)
 
 rewrap(path::GenericPlainPath{P}) where {P} = P(path)
 rewrap(::Nothing) = nothing
+
+"""
+    withext(path::P, ext::AbstractString) -> P
+
+Return `path` with the extension of its last segment replaced by `ext`. If the
+segment has no extension, `ext` is added; if `ext` is empty, the extension is
+removed. `ext` may be written with or without its leading `.`.
+
+The extension is defined as in `splitext`: it starts at the last `.` of the
+segment, unless that is the segment's first character.
+
+# Examples
+
+```julia
+withext(p"notes/draft.txt", "md")  # p"notes/draft.md"
+withext(p"archive.tar.gz", "")     # p"archive.tar"
+```
+"""
+withext(path::P, ext::AbstractString) where {P <: PlainPath{Unhandleable}} = rewrap(withext(genericpath(path), ext))
 
 Base.joinpath(path::PlainPath) = path
 Base.joinpath(::GenericPlainPath{P}, ::GenericPlainPath{Q}) where {P, Q} =

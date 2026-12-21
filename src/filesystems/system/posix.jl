@@ -232,9 +232,6 @@ function children(base::LocalBase, path::PosixPath)
     reader.dir => reader
 end
 
-# A relative path is made absolute, so that what is listed can still be found once the working directory has changed
-directory(::LocalFilesystem, path::PosixPath) = LocalFilepath(if isabsolute(path) path else joinpath(PosixPath(pwd()), path) end)
-
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
     if !iszero(reader.len) # until it is first filled, a reader is still at the start
@@ -272,6 +269,8 @@ end
 # Mutation
 
 checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
+
+Base.cd(dir::LocalFileHandle) = checked("cd", "", @ccall fchdir(dirfd(dir)::RawFD)::Cint)
 
 Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) =
     checked("mkdir", path, @ccall gc_safe = true mkdirat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)

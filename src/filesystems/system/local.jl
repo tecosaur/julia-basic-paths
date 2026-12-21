@@ -82,5 +82,34 @@ const LocalResource = Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle
 Base.convert(::Type{LocalFilepath}, path::LocalRelpath) = joinpath(convert(LocalFilepath, path.parent), path.path)
 Base.convert(::Type{LocalFilepath}, entry::Entry{LocalFileHandle}) = convert(LocalFilepath, joinpath(entry))
 Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
+
+# The working directory
+
+"""
+    abspath(path::LocalFilepath) -> LocalFilepath
+
+Return `path` if it is absolute, and otherwise `path` joined onto the working
+directory. Symbolic links are not followed; use `realpath` for that.
+"""
+Base.abspath(path::LocalFilepath) = if isabsolute(path) path else joinpath(parse(LocalFilepath, pwd()), path.path) end
+Base.abspath(path::LocalRelpath) = convert(LocalFilepath, path)
+
+Base.realpath(path::Union{LocalFilepath, LocalRelpath}) = handle(hdl -> convert(LocalFilepath, hdl), path)
+
+Base.cd(dir::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(cd, dir)
+
+function Base.cd(f::Function, dir::Union{LocalFilepath, LocalResource})
+    handle(LocalFilepath(pseudoself(PlatformPath))) do before
+        cd(dir)
+        try
+            f()
+        finally
+            cd(before)
+        end
+    end
+end
+
+# A relative path is made absolute, so that what is listed can still be found once the working directory has changed
+directory(fs::LocalFilesystem, path::PlatformPath) = abspath(FilePath(fs, path))
 Base.print(io::IO, resource::LocalResource) = print(io, String(resource))
 Base.arg_gen(resource::LocalResource) = [String(resource)]

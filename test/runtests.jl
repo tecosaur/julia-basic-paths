@@ -415,6 +415,21 @@ end
     end
 end
 
+@testset "another extension for a name" begin
+    same(path, text) = (parsed = parse(typeof(path), text); path == parsed && Paths.genericpath(path).lastsep == Paths.genericpath(parsed).lastsep)
+    @test same(withext(P("a/b.txt"), "md"), "a/b.md") && same(withext(P("a/b.txt"), ".md"), "a/b.md") && same(withext(P("a/b.txt"), ""), "a/b")
+    @test same(withext(P("a/b"), "md"), "a/b.md") && same(withext(P("a.tar.gz"), "zip"), "a.tar.zip") && same(withext(P("/x.y/z"), "w"), "/x.y/z.w")
+    @test same(withext(P("a/.bashrc"), "bak"), "a/.bashrc.bak") && same(withext(P(".bashrc"), ""), ".bashrc") && same(withext(P("../b.c"), "d"), "../b.d")
+    @test same(withext(WindowsPath("C:\\a\\b.txt"), "md"), "C:\\a\\b.md")
+    for nameless in (P(".."), P("."), P("/"), P("../.."))
+        @test_throws ArgumentError withext(nameless, "md")
+    end
+    @test_throws Paths.InvalidSegment withext(P("a/b.txt"), "m/d")
+    @test_throws Paths.InvalidSegment withext(WindowsPath("C:\\a\\b.txt"), "md.")
+    fs = Paths.MemoryFilesystem()
+    @test withext(Paths.FilePath(fs, P("/a/b.txt")), "md") == Paths.FilePath(fs, P("/a/b.md"))
+end
+
 @testset "what a literal is read as" begin
     expanded(text, flag = "") = macroexpand(@__MODULE__, Expr(:macrocall, Symbol("@p_str"), LineNumberNode(1, :none), text, flag))
     a, b, dir = "re", "port", p"/srv"
@@ -1990,4 +2005,39 @@ POSIX && @testset "the examples run" begin
     end
     @test length(results) == 15
     @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
+end
+
+@testset "where a path leads" begin
+    errno(f) = try f(); 0 catch e; e.errnum end
+    for root in (Paths.root(Paths.MemoryFilesystem()), Paths.root(Paths.ReadOnlyFilesystem(Paths.MemoryFilesystem())))
+        inner = Paths.root(Paths.filesystem(root) isa Paths.MemoryFilesystem ? Paths.filesystem(root) : Paths.filesystem(root).fs)
+        mkpath(p"$inner/real/deep"); write(p"$inner/real/deep/file", "x")
+        symlink(P("real"), p"$inner/link"); symlink(P("/real/deep"), p"$inner/real/abs"); symlink(P("../link/deep/file"), p"$inner/real/up")
+        symlink(P("loop"), p"$inner/loop"); symlink(P("nowhere"), p"$inner/broken")
+        @test realpath(p"$root/real/deep/file") == p"$root/real/deep/file" && realpath(root) == root
+        @test realpath(p"$root/link/deep/file") == p"$root/real/deep/file" && realpath(p"$root/link") == p"$root/real"
+        @test realpath(p"$root/link/abs/file") == p"$root/real/deep/file" && realpath(p"$root/link/up") == p"$root/real/deep/file"
+        @test errno(() -> realpath(p"$root/loop")) == Libc.ELOOP && errno(() -> realpath(p"$root/broken")) == Libc.ENOENT
+        @test errno(() -> realpath(p"$root/real/missing")) == Libc.ENOENT
+        @test samefile(p"$root/link/deep/file", p"$root/real/up") && !samefile(p"$root/real", p"$root/real/deep") && !samefile(p"$root/broken", p"$root/broken")
+    end
+    kv = Paths.FilePath(KeyValueFilesystem(Dict("a" => "x", "b" => "x")), P("/a"))
+    @test samefile(kv, kv) && !samefile(kv, Paths.FilePath(Paths.filesystem(kv), P("/b")))
+    POSIX && mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, realpath(tmp))
+        mkdir(p"$dir/real"); write(p"$dir/real/file", "x"); symlink(P("real"), p"$dir/link"); hardlink(p"$dir/real/file", p"$dir/hard")
+        @test realpath(p"$dir/link/file") == p"$dir/real/file" && errno(() -> realpath(p"$dir/missing")) == Libc.ENOENT
+        @test samefile(p"$dir/hard", p"$dir/link/file") && !samefile(p"$dir/hard", p"$dir/real") && !samefile(p"$dir/missing", p"$dir/missing")
+        held = handle(p"$dir/real")
+        @test abspath(p"$dir/real") == p"$dir/real" && abspath(Paths.RelativePath(held, P("file"))) == p"$dir/real/file"
+        @test realpath(Paths.RelativePath(handle(p"$dir/link"), P("file"))) == p"$dir/real/file"
+        before = pwd()
+        @test cd(() -> (abspath(Paths.LocalFilepath("file")), realpath(Paths.LocalFilepath("../link/file"))), p"$dir/real") ==
+            (p"$dir/real/file", p"$dir/real/file")
+        @test pwd() == before
+        @test cd(pwd, held) == String(p"$dir/real") && pwd() == before && errno(() -> cd(p"$dir/real/file")) == Libc.ENOTDIR
+        cd(p"$dir/link")
+        @test pwd() == String(p"$dir/real") && abspath(Paths.LocalFilepath(".")) == p"$dir/real"
+        cd(before)
+    end
 end

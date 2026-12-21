@@ -55,6 +55,8 @@ function Base.parent(path::FilePath)
 end
 
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
+
+withext(path::FilePath, ext::AbstractString) = FilePath(path.fs, withext(path.path, ext))
 Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
 function Base.joinpath(a::FilePath, b::FilePath)
@@ -192,10 +194,47 @@ function replacing(place, operation::String, src::ActualPath, dst::ActualPath, f
 end
 
 # Without inodes every entry reports zero, and those of two filesystems can be numbered alike
-sameentry(a::Status, base::FilesystemBase, b::Status, tobase::FilesystemBase) =
+sameentry(a::Status, base, b::Status, tobase) =
     !isnothing(fileid(a)) && filesystem(base) === filesystem(tobase) && fileid(a) == fileid(b)
 
 Base.samefile(a::AbstractFileHandle, b::AbstractFileHandle) = sameentry(stat(a), a, stat(b), b)
+
+# Two equal paths refer to the same file, if it exists
+function Base.samefile(a::Path, b::Path)
+    st = stat(a)
+    ispath(st) && (a == b || sameentry(st, a, stat(b), b))
+end
+
+"""
+    realpath(path::Path) -> FilePath
+
+Return the path that `path` resolves to, following every symbolic link along
+the way. Throws `MissingPath` if `path` does not exist.
+"""
+function Base.realpath(path::FilePath{F, P}) where {F, P}
+    done = @something root(path.path) throw(ArgumentError("Cannot resolve the relative path $path. Use an absolute path."))
+    pending, hops = reverse!(collect(Iterators.drop(path.path, 1))), 0
+    while !isempty(pending)
+        name = pop!(pending)
+        name == pseudoself(P) && continue
+        if name == pseudoparent(P)
+            done = something(parent(done), done)
+            continue
+        end
+        next = joinname(done, name)
+        st = lstat(path.fs, next)
+        ispath(st) || failed("realpath", path, Libc.ENOENT)
+        if !islink(st)
+            done = next
+            continue
+        end
+        (hops += 1) > MAX_SYMLINK_HOPS && failed("realpath", path, Libc.ELOOP)
+        target = readlink(path.fs, next)
+        isabsolute(target) && (done = root(target))
+        append!(pending, reverse!(collect(Iterators.drop(target, isabsolute(target)))))
+    end
+    FilePath(path.fs, done)
+end
 
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
 inside(inner::ActualPath, outer::ActualPath) =

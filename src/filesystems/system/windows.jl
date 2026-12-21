@@ -240,6 +240,9 @@ end
 
 Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = LocalFilepath(WindowsPath(finalpath(hdl)))
 
+# Through Base, because libuv also records the working directory of each drive when it changes directory
+Base.cd(dir::LocalFileHandle) = cd(finalpath(dir))
+
 Base.show(io::IO, hdl::LocalFileHandle) =
     print(io, "LocalFileHandle(", if isopen(hdl) finalpath(hdl) else "closed" end, ')')
 
@@ -411,9 +414,6 @@ function children(base::LocalBase, path::WindowsPath)
     reader = DirReader(ntopen(target(base, path)..., DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS))
     reader.dir => reader
 end
-
-# A relative path is made absolute, so that what is listed can still be found once the working directory has changed
-directory(::LocalFilesystem, path::WindowsPath) = LocalFilepath(if isabsolute(path) path else joinpath(WindowsPath(pwd()), path) end)
 
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
