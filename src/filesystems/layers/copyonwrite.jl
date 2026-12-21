@@ -31,8 +31,10 @@ const OverlayFilesystem{P, M, T} = CopyOnWriteFilesystem{P, MergedFilesystem{P, 
 
 OverlayFilesystem(top::AbstractFilesystem, lowers::AbstractFilesystem...) = CopyOnWriteFilesystem(MergedFilesystem(lowers...), top)
 
+const DELTA, BASE = 1, 2
+
 members(fs::CopyOnWriteFilesystem) = (fs.delta, fs.base)
-marks(fs::CopyOnWriteFilesystem, member::AbstractFilesystem) = member === fs.delta
+marks(::CopyOnWriteFilesystem, index::Int) = index == DELTA
 
 Base.isreadonly(fs::CopyOnWriteFilesystem) = isreadonly(fs.delta)
 
@@ -46,15 +48,15 @@ function raise(fs::CopyOnWriteFilesystem, dir::PlainPath)
 end
 
 function copyup(fs::CopyOnWriteFilesystem, path::PlainPath)
-    member, st = something(entry(fs, path))
-    member === fs.delta && return
+    index, st = something(entry(fs, path))
+    index == DELTA && return
     raise(fs, parent(path))
     if islink(st)
-        symlink(readlink(member, path), fs.delta, path)
+        symlink(readlink(fs.base, path), fs.delta, path)
     elseif isdir(st)
         mkdir(fs.delta, path)
     else
-        copyfile(member, path, fs.delta, path)
+        copyfile(fs.base, path, fs.delta, path)
     end
 end
 
@@ -66,7 +68,7 @@ function vacant(fs::CopyOnWriteFilesystem, path::PlainPath)
     removed
 end
 
-beneath(fs::CopyOnWriteFilesystem, path::PlainPath) = fs.base in layers(fs, parent(path)) && present(fs.base, path)
+beneath(fs::CopyOnWriteFilesystem, path::PlainPath) = BASE in layers(fs, parent(path)) && present(fs.base, path)
 
 # Writing
 
@@ -75,7 +77,7 @@ function Base.open(fs::CopyOnWriteFilesystem, path::PlainPath; exclusive::Bool =
     found = entry(fs, resolved)
     if !modifies(opts)
         isnothing(found) && throw(SystemError(string(path), Libc.ENOENT))
-        return open(first(found), resolved; kwargs...)
+        return member((held, at) -> open(held, at; kwargs...), fs, first(found), resolved)
     end
     if isnothing(found)
         opts.create || throw(SystemError(string(path), Libc.ENOENT))

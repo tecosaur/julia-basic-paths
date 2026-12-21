@@ -1167,6 +1167,25 @@ end
     end
 end
 
+@testset "a union asks each member as its own type" begin
+    mktempdir() do dir
+        write(joinpath(dir, "below.txt"), "below")
+        symlink("below.txt", joinpath(dir, "link"))
+        jail = Paths.JailedFilesystem(parse(Paths.LocalFilepath, dir))
+        memory = Paths.MemoryFilesystem()
+        write(Paths.MemoryFilepath(memory, "/above.txt"), "above")
+        for fs in (Paths.MergedFilesystem(memory, jail), Paths.CopyOnWriteFilesystem(jail, memory))
+            @test ispath(@inferred stat(fs, P("/below.txt")))
+            @test islink(@inferred lstat(fs, P("/link")))
+            @test (@inferred readlink(fs, P("/link"))) == P("below.txt")
+            @test sort(map(String ∘ basename, Paths.children(fs, P("/")))) == ["above.txt", "below.txt", "link"]
+            @test (@inferred Paths.canonical(fs, P("/link"), true)) == P("/below.txt")
+            @test read(open(fs, P("/link")), String) == "below"
+        end
+        close(jail)
+    end
+end
+
 @testset "merged and copy-on-write filesystems" begin
     errno(f) = try f(); 0 catch e; e.errnum end
     names(path) = sort([String(basename(entry)) for entry in Paths.children(path)])
