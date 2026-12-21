@@ -190,6 +190,61 @@ function Base.joinpath(a::GenericPlainPath{P}, b::GenericPlainPath{P}, c::Generi
     GenericPlainPath{P}(data, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
 end
 
+struct UnrelatedPaths{P <: GenericPlainPath} <: PathException{P}
+    a::P
+    b::P
+end
+
+function Base.showerror(io::IO, ex::UnrelatedPaths)
+    print(io, "UnrelatedPaths: Cannot express ", ex.a.data, " relative to ", ex.b.data, ": ")
+    if isabsolute(ex.a) != isabsolute(ex.b)
+        print(io, "one is absolute and the other is relative. Call `abspath` on both first.")
+    elseif isabsolute(ex.a)
+        print(io, "they have different roots.")
+    else
+        print(io, ex.b.data, " starts with more `..` segments than ", ex.a.data, ". Call `abspath` on both first.")
+    end
+end
+
+# One `..` for each segment of `start` after the common prefix, then the rest of `path`
+function Base.relpath(path::GenericPlainPath{P}, start::GenericPlainPath{P}) where {P}
+    a, b, sep, root, up = path.data, start.data, separatorbyte(P), Int(path.rootsep), pseudoparent(P)
+    na, nb = ncodeunits(a) * (a != pseudoself(P)), ncodeunits(b) * (b != pseudoself(P))
+    path.rootsep == start.rootsep && (GC.@preserve a b iszero(Base.memcmp(pointer(a), pointer(b), min(root, na, nb)))) || throw(UnrelatedPaths(path, start))
+    at, shared = root + 1, root # the first differing byte, and the last separator before it
+    while at <= min(na, nb) && codeunit(a, at) == codeunit(b, at)
+        codeunit(a, at) == sep && (shared = at)
+        at += 1
+    end
+    astart, bstart = if at > na && at > nb
+        at, at
+    elseif at > na && codeunit(b, at) == sep
+        at, at + 1
+    elseif at > nb && codeunit(a, at) == sep
+        at + 1, at
+    else
+        shared + 1, shared + 1
+    end
+    rest = SubString(a, astart, na)
+    ups = if bstart > nb 0 else 1 + count(==(sep), view(codeunits(b), bstart:nb)) end
+    if iszero(ups)
+        isempty(rest) && return GenericPlainPath{P}(pseudoself(P), 0, 0)
+        return GenericPlainPath{P}(String(rest), 0, max(path.lastsep - astart + 1, 0))
+    end
+    # `start` has leading `..` segments that `path` lacks, so the directories to come back down through are unknown
+    (isnothing(up) || startswith(SubString(b, bstart, nb), up) && (bstart + ncodeunits(up) > nb || codeunit(b, bstart + ncodeunits(up)) == sep)) &&
+        throw(UnrelatedPaths(path, start))
+    step = ncodeunits(up) + 1
+    out = Base._string_n(ups * step - isempty(rest) + ncodeunits(rest))
+    for n in 1:ups
+        Base.__unsafe_string!(out, up, (n - 1) * step + 1)
+        (n < ups || !isempty(rest)) && GC.@preserve out unsafe_store!(pointer(out, n * step), sep)
+    end
+    Base.__unsafe_string!(out, rest, ups * step + 1)
+    lastsep = if path.lastsep >= astart ups * step + path.lastsep - astart + 1 else (ups - isempty(rest)) * step end
+    GenericPlainPath{P}(out, 0, lastsep)
+end
+
 # The extension starts at the last `.` of the last segment, unless that is the segment's first byte
 function withext(path::GenericPlainPath{P}, ext::AbstractString) where {P}
     data, name = path.data, basename(path)
@@ -288,6 +343,23 @@ pathtype(path::PlainPath{Unhandleable}) = typeof(path)
 
 rewrap(path::GenericPlainPath{P}) where {P} = P(path)
 rewrap(::Nothing) = nothing
+
+"""
+    relpath(path::P, start::P) -> P
+
+Return `path` relative to `start`, so that `joinpath(start, relpath(path,
+start)) == path`.
+
+The result is computed from the two paths alone, without consulting the
+filesystem. When `path` is not inside `start` it begins with `..` segments, and
+if `start` passes through a symbolic link, following the result may not reach
+`path`.
+
+Both paths must be absolute with the same root, or both relative. Throws
+`UnrelatedPaths` otherwise, and when `start` begins with more `..` segments
+than `path`.
+"""
+Base.relpath(path::P, start::P) where {P <: PlainPath{Unhandleable}} = rewrap(relpath(genericpath(path), genericpath(start)))
 
 """
     withext(path::P, ext::AbstractString) -> P

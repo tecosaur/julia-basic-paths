@@ -415,6 +415,34 @@ end
     end
 end
 
+@testset "a path from another" begin
+    same(path, text) = (parsed = parse(typeof(path), text); path == parsed && Paths.genericpath(path).lastsep == Paths.genericpath(parsed).lastsep)
+    @test same(relpath(P("/a/b/c"), P("/a")), "b/c") && same(relpath(P("/a"), P("/a/b/c")), "../..") && same(relpath(P("/a/b"), P("/a/b")), ".")
+    @test same(relpath(P("/a/b"), P("/a/c/d")), "../../b") && same(relpath(P("/ab"), P("/a")), "../ab") && same(relpath(P("/a"), P("/ab/c")), "../../a")
+    @test same(relpath(P("/a"), P("/")), "a") && same(relpath(P("/"), P("/a")), "..") && same(relpath(P("/"), P("/")), ".")
+    @test same(relpath(P("a/b"), P("a")), "b") && same(relpath(P("a"), P(".")), "a") && same(relpath(P("."), P("a/b")), "../..")
+    @test same(relpath(P("../x"), P("y")), "../../x") && same(relpath(P("../x"), P("../y")), "../x") && same(relpath(P("../x/y"), P("..")), "x/y")
+    @test_throws Paths.UnrelatedPaths relpath(P("/a"), P("a"))
+    @test_throws "one is absolute and the other is relative" relpath(P("a"), P("/a"))
+    @test_throws "../b starts with more `..` segments than a" relpath(P("a"), P("../b"))
+    W = WindowsPath
+    @test same(relpath(W("C:\\a\\b"), W("C:\\a")), "b") && same(relpath(W("C:\\a"), W("C:\\b\\c")), "..\\..\\a") && same(relpath(W("C:\\"), W("C:\\a")), "..")
+    @test_throws "they have different roots" relpath(W("C:\\a"), W("D:\\a"))
+    names = ("a", "b", "ab", "c.d")
+    function pick(rooted)
+        segments = rand(names, rand(0:4))
+        if rooted P("/" * join(segments, '/')) elseif isempty(segments) P(".") else P(join(segments, '/')) end
+    end
+    for rooted in (true, false), _ in 1:200
+        path, start = pick(rooted), pick(rooted)
+        rooted || rand(Bool) || (path = joinpath(P(".."), path))
+        @test joinpath(start, relpath(path, start)) == path
+    end
+    fs = Paths.MemoryFilesystem()
+    @test relpath(Paths.FilePath(fs, P("/a/b")), Paths.FilePath(fs, P("/a"))) == P("b")
+    @test_throws ArgumentError relpath(Paths.FilePath(fs, P("/a/b")), Paths.FilePath(Paths.MemoryFilesystem(), P("/a")))
+end
+
 @testset "another extension for a name" begin
     same(path, text) = (parsed = parse(typeof(path), text); path == parsed && Paths.genericpath(path).lastsep == Paths.genericpath(parsed).lastsep)
     @test same(withext(P("a/b.txt"), "md"), "a/b.md") && same(withext(P("a/b.txt"), ".md"), "a/b.md") && same(withext(P("a/b.txt"), ""), "a/b")
@@ -2032,8 +2060,8 @@ end
         @test abspath(p"$dir/real") == p"$dir/real" && abspath(Paths.RelativePath(held, P("file"))) == p"$dir/real/file"
         @test realpath(Paths.RelativePath(handle(p"$dir/link"), P("file"))) == p"$dir/real/file"
         before = pwd()
-        @test cd(() -> (abspath(Paths.LocalFilepath("file")), realpath(Paths.LocalFilepath("../link/file"))), p"$dir/real") ==
-            (p"$dir/real/file", p"$dir/real/file")
+        @test cd(() -> (abspath(Paths.LocalFilepath("file")), realpath(Paths.LocalFilepath("../link/file")), relpath(p"$dir/hard", abspath(p"."))), p"$dir/real") ==
+            (p"$dir/real/file", p"$dir/real/file", P("../hard"))
         @test pwd() == before
         @test cd(pwd, held) == String(p"$dir/real") && pwd() == before && errno(() -> cd(p"$dir/real/file")) == Libc.ENOTDIR
         cd(p"$dir/link")

@@ -57,6 +57,11 @@ end
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
 
 withext(path::FilePath, ext::AbstractString) = FilePath(path.fs, withext(path.path, ext))
+
+function Base.relpath(path::FilePath, start::FilePath)
+    path.fs === start.fs || throw(ArgumentError("Cannot express $path relative to $start: they are in different filesystems."))
+    relpath(path.path, start.path)
+end
 Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
 function Base.joinpath(a::FilePath, b::FilePath)
