@@ -1142,6 +1142,14 @@ end
         @test errno(() -> handle(listed["escape"])) == Libc.ENOENT
         @test islink(lstat(J("/escape"))) && islink(stat(handle(J("/fine"); follow = false))) && !ispath(lstat(J("/sub/up/secret.txt")))
         @test errno(() -> lstat(J("/loop/x"))) == Libc.ELOOP && !ispath(stat(J("/file.txt/x"))) && !ispath(stat(J("/nowhere/x")))
+        @test errno(() -> open(J("/nowhere/x"); write = true, create = true)) == Libc.ENOENT && errno(() -> open(J("/loop"))) == Libc.ELOOP
+        @test errno(() -> open(J("/file.txt"); write = true, create = true, exclusive = true)) == Libc.EEXIST
+        @test errno(() -> open(J("/fine"); write = true, create = true, exclusive = true)) == Libc.EEXIST
+        open(io -> write(io, "+"), J("/fine"); append = true)
+        @test read(J("/sub/inner.txt"), String) == "inner+" && open(io -> read(io, String), J("/sub/up/sub/inner.txt")) == "inner+"
+        write(J("/sub/inner.txt"), "inner"); open(io -> write(io, "x"), J("/made.txt"); write = true, create = true, exclusive = true)
+        @test read(p"$outside/jail/made.txt", String) == "x" && filemode(J("/made.txt")) & 0o111 == 0
+        rm(J("/made.txt"))
         @test mapreducepath(_ -> 1, +, J("/")) == 13
         write(J("/sub/up/written.txt"), "w"); mkdir(J("/sub/up/made")); touch(J("/abs/touched")); write(J("/tonew"), "via link")
         @test read(p"$outside/jail/written.txt", String) == "w" && isdir(p"$outside/jail/made") && isfile(p"$outside/jail/etc/touched")

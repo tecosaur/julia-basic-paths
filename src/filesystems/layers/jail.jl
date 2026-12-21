@@ -139,7 +139,11 @@ statwithin(base::JailBase, path::AbstractPath, follow::Bool) =
     @something shortcut(statinroot, filesystem(base), origin(base), path, follow) orabsent(() -> resolved(stat, base, path; follow), string(path))
 
 Base.stat(base::JailBase, path::AbstractPath) = statwithin(base, path, true)
-Base.open(base::JailBase, path::AbstractPath; kwargs...) = placed((dir, name) -> open(dir, name; kwargs...), base, path; follow = true)
+function Base.open(base::JailBase, path::AbstractPath; kwargs...)
+    direct = shortcut((root, at, _) -> openioinroot(root, at; kwargs...), filesystem(base), origin(base), path, true)
+    isnothing(direct) || return direct
+    placed((dir, name) -> open(dir, name; kwargs...), base, path; follow = true)
+end
 
 for f in (:isreadable, :iswritable, :isexecutable)
     @eval function Base.$f(base::JailBase, path::AbstractPath)

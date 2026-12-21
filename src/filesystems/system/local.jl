@@ -63,9 +63,10 @@ const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 checkopen(hdl::LocalFileHandle) =
     isopen(hdl) || throw(ArgumentError("The file handle has been closed. Take a new one with `handle`."))
 
-# How the system can resolve `path` with `root` as its root, to a handle or to a `stat`, if it can
+# How the system can resolve `path` with `root` as its root, to a handle, a `stat` or an open file, if it can
 openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
+openioinroot(::LocalFileHandle, ::AbstractString; kwargs...) = nothing
 
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()
