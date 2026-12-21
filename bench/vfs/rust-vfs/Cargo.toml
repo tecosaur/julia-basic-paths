@@ -1,0 +1,11 @@
+[package]
+name = "rustvfsbench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+vfs = "0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
