@@ -45,21 +45,21 @@ const DENT_SKIPS_UNNUMBERED = false
 const DirStream = Ptr{Cvoid}
 
 function dirstream(fd::RawFD)
-    dir = @ccall fdopendir(fd::RawFD)::Ptr{Cvoid}
+    dir = @ccall gc_safe = true fdopendir(fd::RawFD)::Ptr{Cvoid}
     dir == C_NULL && throw(SystemError("fdopendir"))
     dir
 end
 
 function readentries(dir::Ptr{Cvoid}, buf::Memory{UInt8})
     Libc.errno(0)
-    entry = @ccall readdir(dir::Ptr{Cvoid})::Ptr{UInt8}
+    entry = @ccall gc_safe = true readdir(dir::Ptr{Cvoid})::Ptr{UInt8}
     entry == C_NULL && return if iszero(Libc.errno()) 0 else -1 end
     reclen = unsafe_load(Ptr{UInt16}(entry + DENT_RECLEN_OFFSET))
     unsafe_copyto!(pointer(buf), entry, reclen)
     Int(reclen)
 end
 
-rewind(dir::Ptr{Cvoid}) = (@ccall rewinddir(dir::Ptr{Cvoid})::Cvoid; 0)
+rewind(dir::Ptr{Cvoid}) = (@ccall gc_safe = true rewinddir(dir::Ptr{Cvoid})::Cvoid; 0)
 closestream(dir::Ptr{Cvoid}) = @ccall closedir(dir::Ptr{Cvoid})::Cint
 
 const F_GETPATH = 50
@@ -67,7 +67,7 @@ const MAXPATHLEN = 1024
 
 function handlepath(fd::RawFD)
     path = Vector{UInt8}(undef, MAXPATHLEN)
-    (@ccall fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
+    (@ccall gc_safe = true fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
     GC.@preserve path unsafe_string(pointer(path))
 end
 
@@ -77,20 +77,20 @@ end
 function reopenfd(fd::RawFD, flags::Integer)
     held = stat(fd)
     islink(held) && return (Libc.errno(Libc.ELOOP); RawFD(-1))
-    newfd = @ccall open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW | JL_O_CLOEXEC)::Cint)::RawFD
+    newfd = @ccall gc_safe = true open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW | JL_O_CLOEXEC)::Cint)::RawFD
     if reinterpret(Int32, newfd) >= 0
         samefile(held, stat(newfd)) && return newfd
         @ccall close(newfd::RawFD)::Cint
     end
     flags == JL_O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
-    shared = @ccall fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
-    @ccall lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
+    shared = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
+    @ccall gc_safe = true lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
     shared
 end
 
 function handlelink(fd::RawFD)
     target = Vector{UInt8}(undef, MAXPATHLEN)
-    n = @ccall freadlink(fd::RawFD, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
+    n = @ccall gc_safe = true freadlink(fd::RawFD, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
     n < 0 && failed("readlink", "")
     String(resize!(target, n))
 end
@@ -99,13 +99,13 @@ handleaccess(fd::RawFD, mode::Integer) = accessat(RawFD(AT_FDCWD), handlepath(fd
 const COPYFILE_DATA = 0x00000008
 
 kernelcopy(from::RawFD, to::RawFD) =
-    iszero(@ccall fcopyfile(from::RawFD, to::RawFD, C_NULL::Ptr{Cvoid}, COPYFILE_DATA::UInt32)::Cint)
+    iszero(@ccall gc_safe = true fcopyfile(from::RawFD, to::RawFD, C_NULL::Ptr{Cvoid}, COPYFILE_DATA::UInt32)::Cint)
 
 const RENAME_EXCL = 0x00000004
 
 renamenew(from::RawFD, path::String, to::RawFD, topath::String) =
-    @ccall renameatx_np(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_EXCL::Cuint)::Cint
+    @ccall gc_safe = true renameatx_np(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_EXCL::Cuint)::Cint
 
-handlechmod(fd::RawFD, mode::Integer) = @ccall fchmod(fd::RawFD, mode::Cuint)::Cint
-handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall fchown(fd::RawFD, owner::Cuint, group::Cuint)::Cint
-handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) = @ccall futimens(fd::RawFD, times::Ref{NTuple{4, Clong}})::Cint
+handlechmod(fd::RawFD, mode::Integer) = @ccall gc_safe = true fchmod(fd::RawFD, mode::Cuint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall gc_safe = true fchown(fd::RawFD, owner::Cuint, group::Cuint)::Cint
+handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) = @ccall gc_safe = true futimens(fd::RawFD, times::Ref{NTuple{4, Clong}})::Cint

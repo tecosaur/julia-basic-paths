@@ -43,13 +43,13 @@ const DirStream = RawFD
 
 dirstream(fd::RawFD) = fd
 readentries(fd::RawFD, buf::Memory{UInt8}) =
-    @ccall getdirentries(fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t, C_NULL::Ptr{Int64})::Cssize_t
-rewind(fd::RawFD) = @ccall lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
+    @ccall gc_safe = true getdirentries(fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t, C_NULL::Ptr{Int64})::Cssize_t
+rewind(fd::RawFD) = @ccall gc_safe = true lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
 closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 # Asked to open a symbolic link itself, FreeBSD answers EMLINK where the others answer ELOOP
 function reopenfd(fd::RawFD, flags::Integer)
-    newfd = @ccall openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
+    newfd = @ccall gc_safe = true openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, newfd) < 0 && Libc.errno() == Libc.EMLINK && Libc.errno(Libc.ELOOP)
     newfd
 end
@@ -65,7 +65,7 @@ function handlepath(fd::RawFD)
     info = zeros(UInt8, KINFO_FILE_SIZE)
     GC.@preserve info begin
         unsafe_store!(Ptr{Cint}(pointer(info)), KINFO_FILE_SIZE) # `kf_structsize`, which the caller must set
-        (@ccall fcntl(fd::RawFD, F_KINFO::Cint; info::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
+        (@ccall gc_safe = true fcntl(fd::RawFD, F_KINFO::Cint; info::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
         unsafe_string(pointer(info, KINFO_PATH_OFFSET + 1))
     end
 end
@@ -73,7 +73,7 @@ end
 function kernelcopy(from::RawFD, to::RawFD)
     copied = 1
     while copied > 0
-        copied = @ccall copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
+        copied = @ccall gc_safe = true copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
                                         typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
     end
     iszero(copied)
@@ -81,11 +81,12 @@ end
 
 # There is no `renameat2`: the destination is looked for and then renamed onto, between which it can appear
 function renamenew(from::RawFD, path::String, to::RawFD, topath::String)
-    iszero(@ccall faccessat(to::RawFD, topath::Cstring, 0::Cint, AT_SYMLINK_NOFOLLOW::Cint)::Cint) && return (Libc.errno(Libc.EEXIST); Cint(-1))
-    @ccall renameat(from::RawFD, path::Cstring, to::RawFD, topath::Cstring)::Cint
+    iszero(@ccall gc_safe = true faccessat(to::RawFD, topath::Cstring, 0::Cint, AT_SYMLINK_NOFOLLOW::Cint)::Cint) && return (Libc.errno(Libc.EEXIST); Cint(-1))
+    @ccall gc_safe = true renameat(from::RawFD, path::Cstring, to::RawFD, topath::Cstring)::Cint
 end
 
-handlechmod(fd::RawFD, mode::Integer) = @ccall fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
-handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall fchownat(fd::RawFD, ""::Cstring, owner::Cuint, group::Cuint, AT_EMPTY_PATH::Cint)::Cint
+handlechmod(fd::RawFD, mode::Integer) = @ccall gc_safe = true fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) =
+    @ccall gc_safe = true fchownat(fd::RawFD, ""::Cstring, owner::Cuint, group::Cuint, AT_EMPTY_PATH::Cint)::Cint
 handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) =
-    @ccall utimensat(fd::RawFD, ""::Cstring, times::Ref{NTuple{4, Clong}}, AT_EMPTY_PATH::Cint)::Cint
+    @ccall gc_safe = true utimensat(fd::RawFD, ""::Cstring, times::Ref{NTuple{4, Clong}}, AT_EMPTY_PATH::Cint)::Cint

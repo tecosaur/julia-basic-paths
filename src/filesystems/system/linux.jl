@@ -61,13 +61,13 @@ const DENT_SKIPS_UNNUMBERED = false
 const DirStream = RawFD
 
 dirstream(fd::RawFD) = fd
-readentries(fd::RawFD, buf::Memory{UInt8}) = @ccall getdents64(fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t)::Cssize_t
-rewind(fd::RawFD) = @ccall lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
+readentries(fd::RawFD, buf::Memory{UInt8}) = @ccall gc_safe = true getdents64(fd::RawFD, buf::Ptr{UInt8}, length(buf)::Csize_t)::Cssize_t
+rewind(fd::RawFD) = @ccall gc_safe = true lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
 closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 procpath(fd::RawFD) = string("/proc/self/fd/", reinterpret(Int32, fd))
 
-reopenfd(fd::RawFD, flags::Integer) = @ccall open(procpath(fd)::Cstring, (flags | JL_O_CLOEXEC)::Cint)::RawFD
+reopenfd(fd::RawFD, flags::Integer) = @ccall gc_safe = true open(procpath(fd)::Cstring, (flags | JL_O_CLOEXEC)::Cint)::RawFD
 handlepath(fd::RawFD) = readlink(procpath(fd))
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
 handlelink(fd::RawFD) = readlinkat(fd, "")
@@ -75,7 +75,7 @@ handlelink(fd::RawFD) = readlinkat(fd, "")
 function kernelcopy(from::RawFD, to::RawFD)
     copied = 1
     while copied > 0
-        copied = @ccall copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
+        copied = @ccall gc_safe = true copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
                                         typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
     end
     iszero(copied)
@@ -94,7 +94,7 @@ end
 # A descriptor for what `path` leads to with `root` as its root, opened with `flags`
 function rootedfd(root::LocalFileHandle, path::String, flags::Integer, mode::Integer = 0)
     how = Ref(OpenHow(flags | JL_O_CLOEXEC, mode, RESOLVE_IN_ROOT))
-    @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
+    @ccall gc_safe = true syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
 end
 
 # The flags of a handle to what a path leads to, through a last symbolic link if `follow`
@@ -126,7 +126,7 @@ function statinroot(root::LocalFileHandle, path::String, follow::Bool)
         return
     end
     statbuf = Ref{StatForm}()
-    err = @ccall fstat(fd::Cint, statbuf::Ref{StatForm})::Int32
+    err = @ccall gc_safe = true fstat(fd::Cint, statbuf::Ref{StatForm})::Int32
     failure = Libc.errno()
     @ccall close(fd::Cint)::Cint
     err < 0 && throw(SystemError("fstat", failure, path))
@@ -150,10 +150,10 @@ end
 const RENAME_NOREPLACE = 1
 
 renamenew(from::RawFD, path::String, to::RawFD, topath::String) =
-    @ccall renameat2(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_NOREPLACE::Cuint)::Cint
+    @ccall gc_safe = true renameat2(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_NOREPLACE::Cuint)::Cint
 
 # An `O_PATH` descriptor cannot itself be changed, but the file it leads to can be, by the path the kernel gives for it
-handlechmod(fd::RawFD, mode::Integer) = @ccall chmod(procpath(fd)::Cstring, mode::Cuint)::Cint
-handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall chown(procpath(fd)::Cstring, owner::Cuint, group::Cuint)::Cint
+handlechmod(fd::RawFD, mode::Integer) = @ccall gc_safe = true chmod(procpath(fd)::Cstring, mode::Cuint)::Cint
+handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall gc_safe = true chown(procpath(fd)::Cstring, owner::Cuint, group::Cuint)::Cint
 handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) =
-    @ccall utimensat(AT_FDCWD::Cint, procpath(fd)::Cstring, times::Ref{NTuple{4, Clong}}, 0::Cint)::Cint
+    @ccall gc_safe = true utimensat(AT_FDCWD::Cint, procpath(fd)::Cstring, times::Ref{NTuple{4, Clong}}, 0::Cint)::Cint

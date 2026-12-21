@@ -16,7 +16,7 @@ end
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
 function openat(dirfd::RawFD, name, flags::Integer)
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
+    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     finalizer(close, LocalFileHandle(fd, flags, true))
 end
@@ -98,7 +98,7 @@ end
 
 function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
     flags = openflags(; kwargs...) | JL_O_CLOEXEC
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
+    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
     io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
@@ -130,14 +130,14 @@ end
 function Base.stat(hdl::LocalFileHandle)
     checkopen(hdl)
     statbuf = Ref{StatForm}()
-    err = @ccall fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
+    err = @ccall gc_safe = true fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
     err < 0 && throw(SystemError("fstat"))
     statinterpret("<LocalFileHandle>", statbuf[], err)
 end
 
 function statat(dirfd::RawFD, name, flags::Integer, desc::String)
     statbuf = Ref{StatForm}()
-    err = @ccall fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
+    err = @ccall gc_safe = true fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
     if err < 0
         Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || throw(SystemError("fstatat"))
         return absent(desc, Libc.errno())
@@ -259,7 +259,7 @@ function Base.show(io::IO, entry::DirEntry)
 end
 
 function opendir(dirfd::RawFD, name, dir::Union{LocalFilepath, LocalRelpath})
-    fd = @ccall openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
+    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd, dir)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || throw(SystemError("openat"))
     nothing
@@ -346,11 +346,11 @@ failed(operation::String, name) = throw(SystemError(operation, Libc.errno(), Str
 checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
 
 Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) =
-    checked("mkdir", path, @ccall mkdirat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)
+    checked("mkdir", path, @ccall gc_safe = true mkdirat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)
 
 function Base.touch(base::LocalBase, path::PosixPath)
     dir = dirfd(base)
-    iszero(@ccall utimensat(dir::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
+    iszero(@ccall gc_safe = true utimensat(dir::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
     Libc.errno() == Libc.ENOENT || failed("touch", path)
     close(openio(dir, path; write = true, create = true, truncate = false))
 end
@@ -359,7 +359,7 @@ Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(di
 removetree(base::LocalBase, path::PosixPath) = removeat(dirfd(base), path, true)
 
 function removeat(dirfd::RawFD, name, recursive::Bool)
-    iszero(@ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
+    iszero(@ccall gc_safe = true unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
     Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
     if recursive
         reader = opendir(dirfd, name, LocalFilepath("."))
@@ -368,13 +368,13 @@ function removeat(dirfd::RawFD, name, recursive::Bool)
             removeat(reader.fd, entry.name, true)
         end
     end
-    checked("rm", name, @ccall unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
+    checked("rm", name, @ccall gc_safe = true unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
 end
 
 function Base.rename(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath; replace::Bool = true)
     from, to = dirfd(base), dirfd(tobase)
     checked("rename", path, if replace
-        @ccall renameat(from::RawFD, path::Ptr{UInt8}, to::RawFD, topath::Ptr{UInt8})::Cint
+        @ccall gc_safe = true renameat(from::RawFD, path::Ptr{UInt8}, to::RawFD, topath::Ptr{UInt8})::Cint
     else
         renamenew(from, String(path), to, String(topath))
     end)
@@ -386,11 +386,11 @@ timespecs(atime::Real, mtime::Real) =
     Ref((floor(Clong, atime), round(Clong, mod(atime, 1) * 1e9), floor(Clong, mtime), round(Clong, mod(mtime, 1) * 1e9)))
 
 Base.chmod(base::LocalBase, path::PosixPath, mode::Integer) =
-    checked("chmod", path, @ccall fchmodat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint, 0::Cint)::Cint)
+    checked("chmod", path, @ccall gc_safe = true fchmodat(dirfd(base)::RawFD, path::Ptr{UInt8}, mode::Cuint, 0::Cint)::Cint)
 Base.chown(base::LocalBase, path::PosixPath, owner::Integer, group::Integer) =
-    checked("chown", path, @ccall fchownat(dirfd(base)::RawFD, path::Ptr{UInt8}, (owner % Cuint)::Cuint, (group % Cuint)::Cuint, 0::Cint)::Cint)
+    checked("chown", path, @ccall gc_safe = true fchownat(dirfd(base)::RawFD, path::Ptr{UInt8}, (owner % Cuint)::Cuint, (group % Cuint)::Cuint, 0::Cint)::Cint)
 utime(base::LocalBase, path::PosixPath, atime::Real, mtime::Real) =
-    checked("utime", path, @ccall utimensat(dirfd(base)::RawFD, path::Ptr{UInt8}, timespecs(atime, mtime)::Ref{NTuple{4, Clong}}, 0::Cint)::Cint)
+    checked("utime", path, @ccall gc_safe = true utimensat(dirfd(base)::RawFD, path::Ptr{UInt8}, timespecs(atime, mtime)::Ref{NTuple{4, Clong}}, 0::Cint)::Cint)
 
 Base.chmod(hdl::LocalFileHandle, mode::Integer) = checked("chmod", "", handlechmod(dirfd(hdl), mode))
 Base.chown(hdl::LocalFileHandle, owner::Integer, group::Integer) = checked("chown", "", handlechown(dirfd(hdl), owner % Cuint, group % Cuint))
@@ -410,7 +410,7 @@ end
 Base.lstat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
 
 Base.symlink(target::PosixPath, base::LocalBase, path::PosixPath) =
-    checked("symlink", path, @ccall symlinkat(target::Ptr{UInt8}, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
+    checked("symlink", path, @ccall gc_safe = true symlinkat(target::Ptr{UInt8}, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
 Base.readlink(base::LocalBase, path::PosixPath) = PosixPath(readlinkat(dirfd(base), path))
 Base.readlink(hdl::LocalFileHandle) = PosixPath(handlelink(dirfd(hdl)))
@@ -418,7 +418,7 @@ Base.readlink(hdl::LocalFileHandle) = PosixPath(handlelink(dirfd(hdl)))
 function readlinkat(dirfd::RawFD, name)
     target = Vector{UInt8}(undef, 256)
     while true
-        n = @ccall readlinkat(dirfd::RawFD, name::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
+        n = @ccall gc_safe = true readlinkat(dirfd::RawFD, name::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
         n < 0 && failed("readlink", name)
         n < length(target) && return String(resize!(target, n))
         resize!(target, 2 * length(target)) # possibly truncated
@@ -426,12 +426,12 @@ function readlinkat(dirfd::RawFD, name)
 end
 
 Base.hardlink(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath) =
-    checked("hardlink", path, @ccall linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
+    checked("hardlink", path, @ccall gc_safe = true linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 
 # Extra methods: filesystem details
 
 function accessat(dirfd::RawFD, name, mode::Integer, flags::Integer)
-    ret = @ccall faccessat(dirfd::RawFD, name::Ptr{UInt8}, mode::Cint, flags::Cint)::Int32
+    ret = @ccall gc_safe = true faccessat(dirfd::RawFD, name::Ptr{UInt8}, mode::Cint, flags::Cint)::Int32
     ret ∉ (0, -1) && throw(SystemError("faccessat"))
     iszero(ret)
 end
