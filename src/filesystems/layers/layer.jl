@@ -44,7 +44,7 @@ filesystem(entry::LayerEntry) = entry.layer
 
 outer(layer::LayerFilesystem, hdl::AbstractFileHandle) = LayerHandle(layer, hdl)
 outer(layer::LayerFilesystem, path::FilePath) = FilePath(layer, path.path)
-outer(layer::LayerFilesystem, path::RelativePath) = RelativePath(outer(layer, path.parent), path.path)
+outer(layer::LayerFilesystem, path::RelativePath{<:AbstractFileHandle}) = RelativePath(outer(layer, path.parent), path.path)
 outer(::LayerFilesystem, ::Nothing) = nothing
 outer(layer::LayerFilesystem, entries) = Iterators.map(entry -> LayerEntry(layer, entry), entries)
 

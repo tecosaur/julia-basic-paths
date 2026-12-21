@@ -212,7 +212,8 @@ function orabsent(f, desc::AbstractString)
     try
         f()
     catch err
-        err isa SystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
+        err isa SystemError || rethrow()
+        err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
         absent(desc, err.errnum)
     end
 end
