@@ -66,7 +66,7 @@ function globregex(glob::AbstractString)
     Regex("^" * String(take!(regex)) * "\$")
 end
 
-function ignored(scopes::Vector{IgnoreScope}, name::AbstractString, directory::Bool)
+function ignored(scopes::Vector{IgnoreScope}, name::String, directory::Bool)
     verdict = false
     for scope in scopes, rule in scope.rules
         rule.directory && !directory && continue
@@ -79,11 +79,12 @@ end
 # Scopes
 
 # The layer as it is one directory further in, at `name`, whose own ignore file is at `ignorefile` from `within`
-function entered(layer::FilteredFilesystem{P}, name::AbstractString, within, ignorefile::P) where {P}
+function entered(layer::FilteredFilesystem{P}, name::String, within, ignorefile::P) where {P}
     scopes = [IgnoreScope([scope.way; name], scope.rules) for scope in layer.scopes]
     if isfile(stat(within, ignorefile))
         rules = open(within, ignorefile) do io
-            [IgnoreRule(line) for line in Iterators.map(rstrip, eachline(io)) if !isempty(line) && !startswith(line, '#')]
+            lines = Iterators.map(rstrip, eachsplit(read(io, String), '\n'))
+            [IgnoreRule(line) for line in lines if !isempty(line) && !startswith(line, '#')]
         end
         push!(scopes, IgnoreScope(String[], rules))
     end
@@ -105,7 +106,7 @@ function scoped(base::FilteredBase, path::P) where {P <: PlainPath}
             here = if isnothing(here) P(name) elseif isnothing(parent(here)) here else joinpath(here, P(name)) end
         else
             here = if isnothing(here) P(name) else joinpath(here, P(name)) end
-            layer = entered(layer, name, inner(base), joinpath(here, layer.ignorefile))
+            layer = entered(layer, String(name), inner(base), joinpath(here, layer.ignorefile))
         end
     end
     layer
@@ -117,12 +118,12 @@ handle(base::FilteredBase, path::AbstractPath; kwargs...) = LayerHandle(scoped(b
 
 function handle(entry::LayerEntry{<:FilteredFilesystem}; kwargs...)
     hdl = handle(entry.entry; kwargs...)
-    LayerHandle(entered(entry.layer, basename(entry), hdl, entry.layer.ignorefile), hdl)
+    LayerHandle(entered(entry.layer, String(basename(entry)), hdl, entry.layer.ignorefile), hdl)
 end
 
 function listed(layer::FilteredFilesystem, entries)
     isnothing(entries) && return
-    kept(entry) = !ignored(layer.scopes, basename(entry), !islink(entry) && isdir(entry))
+    kept(entry) = !ignored(layer.scopes, String(basename(entry)), !islink(entry) && isdir(entry))
     Iterators.map(entry -> LayerEntry(layer, entry), Iterators.filter(kept, entries))
 end
 

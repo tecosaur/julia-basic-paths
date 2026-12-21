@@ -15,7 +15,7 @@ struct ObjectStore
     trees::Dict{UInt64, Vector{TreeEntry}}
 end
 
-ObjectStore() = ObjectStore(Dict(), Dict())
+ObjectStore() = ObjectStore(Dict{UInt64, Vector{UInt8}}(), Dict{UInt64, Vector{TreeEntry}}())
 
 typegroup
     """

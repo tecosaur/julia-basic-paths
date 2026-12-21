@@ -10,7 +10,7 @@ operation built on them costs.
 struct CountingFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle} <: LayerFilesystem{F, LayerHandle{CountingFilesystem{F, H}, H}}
     fs::F
     calls::Dict{Tuple{Symbol, Bool}, Int}
-    CountingFilesystem(fs::F) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}} = new{F, H}(fs, Dict())
+    CountingFilesystem(fs::F) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}} = new{F, H}(fs, Dict{Tuple{Symbol, Bool}, Int}())
 end
 
 const CountingBase = LayerBase{<:CountingFilesystem}

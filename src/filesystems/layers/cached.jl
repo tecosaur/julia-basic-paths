@@ -14,7 +14,7 @@ struct CachedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, C <: A
     copied::Dict{Tuple{UInt, UInt}, Tuple{Float64, Int64}}
     lock::ReentrantLock
     CachedFilesystem(fs::F, cache::C) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}, C <: ActualPath} =
-        new{F, H, C}(fs, cache, Dict(), ReentrantLock())
+        new{F, H, C}(fs, cache, Dict{Tuple{UInt, UInt}, Tuple{Float64, Int64}}(), ReentrantLock())
 end
 
 # Open the copy of the file that `st` is of, making one first from `source` if there is none that is current

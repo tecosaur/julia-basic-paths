@@ -242,7 +242,8 @@ end
 function Mount(root::ActualPath, fd::RawFD, mountpoint::LocalFilepath)
     hdl, thread, entry = handle(root), Ref{Culong}(), @cfunction(served, Ptr{Cvoid}, (Ptr{Cvoid},))
     mount = Mount{typeof(hdl), typeof(root.path)}(fd, mountpoint, Dict(FUSE_ROOT => Node(hdl, (UInt(0), UInt(0)), UInt64(1))),
-                                                  Dict(), Dict(), Dict(), Vector{UInt8}(undef, MAX_WRITE), Base.Event(), FUSE_ROOT + 1)
+                                                  Dict{Tuple{UInt, UInt}, UInt64}(), Dict{UInt64, IO}(), Dict{UInt64, Vector{UInt8}}(),
+                                                  Vector{UInt8}(undef, MAX_WRITE), Base.Event(), FUSE_ROOT + 1)
     put!(STARTING, mount)
     failure = @ccall pthread_create(thread::Ref{Culong}, C_NULL::Ptr{Cvoid}, entry::Ptr{Cvoid}, C_NULL::Ptr{Cvoid})::Cint
     iszero(failure) || throw(SystemError("pthread_create", failure))
