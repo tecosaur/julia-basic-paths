@@ -239,6 +239,12 @@ end
         @test notempty isa SystemError && notempty.errnum == Libc.ENOTEMPTY && occursin("sub", sprint(showerror, notempty))
         @test !ispath(p"$dir/nope") && !ispath(stat(p"$dir/sub/file/x"))
     end
+    for (from, to) in Iterators.product(filesystems, filesystems)
+        Paths.filesystem(from) === Paths.filesystem(to) && continue
+        across = thrown(() -> Base.rename(p"$from/sub/file", p"$to/moved"))
+        @test across isa SystemError && across.errnum == Libc.EXDEV
+        @test thrown(() -> hardlink(p"$from/sub/file", p"$to/linked")).errnum == Libc.EXDEV
+    end
     readonly = Paths.root(Paths.ReadOnlyFilesystem(memory))
     refused = thrown(() -> write(p"$readonly/new", "x"))
     @test refused isa Paths.UnsupportedOperation && refused.errnum == Libc.EROFS && refused.operation == "open" && refused.path == "/new"

@@ -462,7 +462,13 @@ function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0
     nothing
 end
 
-Base.rename(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath; kwargs...) = unsupported("rename", base, path)
+# What a filesystem is asked to do between two paths that it does not: `EXDEV` where they are of two filesystems
+function unlinked(operation::String, base::FilesystemBase, path, tobase::FilesystemBase)
+    filesystem(base) === filesystem(tobase) || failed(operation, path, Libc.EXDEV)
+    unsupported(operation, base, path)
+end
+
+Base.rename(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath; kwargs...) = unlinked("rename", base, path, tobase)
 
 # The flags that the keyword arguments of `open` amount to, and whether they are to modify the file
 openoptions(; lock::Bool = true, mode::Integer = 0, exclusive::Bool = false, kwargs...) = Base.open_flags(; kwargs...)
@@ -529,7 +535,7 @@ Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
 Base.symlink(::AbstractPath, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
 Base.readlink(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
 Base.readlink(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
-Base.hardlink(base::FilesystemBase, path::AbstractPath, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", base, path)
+Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath) = unlinked("hardlink", base, path, tobase)
 
 """
     children(path::Path) -> Union{Nothing, iterator of Path}
