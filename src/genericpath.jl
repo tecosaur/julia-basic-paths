@@ -192,7 +192,6 @@ end
 
 const PathText = Union{String, SubString{String}}
 
-
 function concat(a::PathText, b::PathText)
     out = Base._string_n(ncodeunits(a) + ncodeunits(b))
     Base.__unsafe_string!(out, a, 1)
@@ -211,7 +210,6 @@ function concat(head::PathText, sep::UInt8, parts::Vararg{PathText, N}) where {N
     end
     out
 end
-
 
 separator(::Type{GenericPlainPath{P}}) where {P <: PlainPath} = separator(P)
 

@@ -14,7 +14,8 @@ which nothing can interfere with. Otherwise a directory moved out of `root`
 during a walk, or a link put in place of the last component of a path between
 its being checked and used, can lead outside.
 """
-struct JailedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, P <: PlainPath{Unhandleable}} <: LayerFilesystem{F, LayerHandle{JailedFilesystem{F, H, P}, H}}
+struct JailedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, P <: PlainPath{Unhandleable}} <:
+       LayerFilesystem{F, LayerHandle{JailedFilesystem{F, H, P}, H}}
     fs::F
     root::H
     function JailedFilesystem(root::ActualPath)

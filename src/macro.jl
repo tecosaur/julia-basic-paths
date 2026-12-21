@@ -69,7 +69,8 @@ macro p_str(text::String, flag::String = "")
     isempty(text) && throw(ArgumentError("A path literal cannot be empty. The current directory is p\".\"."))
     place, rest = shorthand(text, __module__, __source__)
     isnothing(place) || isempty(flag) ||
-        throw(ArgumentError("The path literal p\"$text\"$flag begins with a place in the local filesystem, but its flag makes it a pure path. Remove one or the other."))
+        throw(ArgumentError(string("The path literal p\"$text\"$flag begins with a place in the local filesystem, ",
+                                   "but its flag makes it a pure path. Remove one or the other.")))
     parts = pieces(rest)
     base = if !isnothing(place)
         place
@@ -102,9 +103,12 @@ function shorthand(text::String, mod::Module, source::LineNumberNode)
     elseif name == "@."
         Base.var"@__DIR__"(source, mod)
     else
-        throw(ArgumentError("The path literal p\"$text\" begins with `$name`, which is not one of the shorthands `~`, `@` and `@.`. For a segment of that name, interpolate it: p\"\$(\"$name\")/...\"."))
+        throw(ArgumentError(string("The path literal p\"$text\" begins with `$name`, which is not one of the shorthands `~`, `@` and `@.`. ",
+                                   "For a segment of that name, interpolate it: p\"\$(\"$name\")/...\".")))
     end
-    isnothing(dir) && throw(ArgumentError("The path literal p\"$text\" begins with the directory of $(if name == "@" "the package of $mod" else "the current file" end), which could not be determined."))
+    isnothing(dir) &&
+        throw(ArgumentError(string("The path literal p\"$text\" begins with the directory of ",
+                                   if name == "@" "the package of $mod" else "the current file" end, ", which could not be determined.")))
     path = PlatformPath(dir)
     for depot in map(PlatformPath, DEPOT_PATH)
         startswith(path, depot) && path != depot && return :(depot_locate($(PlatformPath(collect(path)[length(depot)+1:end])))), rest
@@ -170,7 +174,8 @@ function parseliteral(::Type{P}, text::AbstractString) where {P}
     isempty(prefix) && return parse(P, text)
     rest = parse(P, lstrip(in(('/', separator(P))), chopprefix(text, prefix)))
     first(rest) == pseudoparent(P) &&
-        throw(ArgumentError("The path literal p\"$text\" goes above its root with `$(pseudoparent(P))`. Remove the surplus `$(pseudoparent(P))` segments; a root has no parent."))
+        throw(ArgumentError(string("The path literal p\"$text\" goes above its root with `$(pseudoparent(P))`. ",
+                                   "Remove the surplus `$(pseudoparent(P))` segments; a root has no parent.")))
     joinpath(parse(P, prefix), rest)
 end
 
@@ -192,14 +197,17 @@ component(::Type{P}, texts::AbstractVector{<:AbstractString}, ::String) where {P
 
 function component(::Type{P}, path::PlainPath, name::String) where {P}
     pathtype(path) === P ||
-        throw(ArgumentError("Cannot interpolate `\$$name`, a $(typeof(path)), into a path of $(P)s. Convert it to a $P, or interpolate its segments as strings."))
+        throw(ArgumentError(string("Cannot interpolate `\$$name`, a $(typeof(path)), into a path of $(P)s. ",
+                                   "Convert it to a $P, or interpolate its segments as strings.")))
     path
 end
 
 component(::Type, value::Union{AbstractFilesystem, AbstractFileHandle, RelativePath}, name::String) =
-    throw(ArgumentError("Cannot interpolate `\$$name`, a $(typeof(value)), here. It can only begin a path literal that has no flag, the rest of which is resolved from it: p\"\$$name/...\"."))
+    throw(ArgumentError(string("Cannot interpolate `\$$name`, a $(typeof(value)), here. ",
+                               "It can only begin a path literal that has no flag, the rest of which is resolved from it: p\"\$$name/...\".")))
 component(::Type, value, name::String) =
-    throw(ArgumentError("Cannot interpolate `\$$name` into a path: $(repr(value)) is a $(typeof(value)). Interpolate a string (as one segment), a vector of strings (as segments), or a path."))
+    throw(ArgumentError(string("Cannot interpolate `\$$name` into a path: $(repr(value)) is a $(typeof(value)). ",
+                               "Interpolate a string (as one segment), a vector of strings (as segments), or a path.")))
 
 """
     leading(value, name::String)
@@ -220,13 +228,15 @@ Interpret `value`, interpolated at the start of a path literal with a flag, as
 the pure path of the kind `K` that the flag says the literal is.
 """
 pure(::Type{K}, path::FilePath, name::String) where {K} =
-    throw(ArgumentError("Cannot begin a path literal that its flag makes a pure $K with `\$$name`, a path within a filesystem. Interpolate its pure path (`convert($K, $name)`), or leave off the flag."))
+    throw(ArgumentError(string("Cannot begin a path literal that its flag makes a pure $K with `\$$name`, a path within a filesystem. ",
+                               "Interpolate its pure path (`convert($K, $name)`), or leave off the flag.")))
 pure(::Type{K}, value, name::String) where {K} = component(K, value, name)
 
 # The text of the one segment that `parts` make between them, `written` so in a path literal
 function segmenttext(written::String, parts::Vararg{Any, N}) where {N}
     all(part -> part isa Union{AbstractString, AbstractChar}, parts) ||
-        throw(ArgumentError("The segment `$written` of a path literal is made of $(join(map(typeof, parts), ", ", " and ")). Only strings can share a segment: separate a path or a vector of segments from what is beside it with a `/`."))
+        throw(ArgumentError(string("The segment `$written` of a path literal is made of $(join(map(typeof, parts), ", ", " and ")). ",
+                                   "Only strings can share a segment: separate a path or a vector of segments from what is beside it with a `/`.")))
     string(parts...)
 end
 

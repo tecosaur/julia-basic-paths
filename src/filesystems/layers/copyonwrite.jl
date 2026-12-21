@@ -12,7 +12,8 @@ read-only, as a layer of an image is over those beneath it.
 Renaming a directory that has a part in `base` is refused as `EXDEV`, as it
 would need the whole of it copied: `mv` does so.
 """
-struct CopyOnWriteFilesystem{P <: PlainPath{Unhandleable}, B <: AbstractFilesystem, D <: AbstractFilesystem} <: UnionFilesystem{PathHandle{CopyOnWriteFilesystem{P, B, D}, P}}
+struct CopyOnWriteFilesystem{P <: PlainPath{Unhandleable}, B <: AbstractFilesystem, D <: AbstractFilesystem} <:
+       UnionFilesystem{PathHandle{CopyOnWriteFilesystem{P, B, D}, P}}
     base::B
     delta::D
     CopyOnWriteFilesystem{P}(base::B, delta::D) where {P, B <: AbstractFilesystem, D <: AbstractFilesystem} = new{P, B, D}(base, delta)

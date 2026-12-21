@@ -26,7 +26,8 @@ Of the patterns of `gitignore`, these are understood: a name or path, with `*`,
 any other within, to match from the directory of the ignore file alone; and a
 leading `!` to include again what an earlier rule left out.
 """
-struct FilteredFilesystem{P <: PlainPath{Unhandleable}, F <: AbstractFilesystem, H <: AbstractFileHandle} <: LayerFilesystem{F, LayerHandle{FilteredFilesystem{P, F, H}, H}}
+struct FilteredFilesystem{P <: PlainPath{Unhandleable}, F <: AbstractFilesystem, H <: AbstractFileHandle} <:
+       LayerFilesystem{F, LayerHandle{FilteredFilesystem{P, F, H}, H}}
     fs::F
     ignorefile::P
     scopes::Vector{IgnoreScope}

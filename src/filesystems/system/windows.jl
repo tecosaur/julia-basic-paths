@@ -214,7 +214,8 @@ Attribute-only handles (no access) are opened on the reparse point itself
 (like posix `O_NOFOLLOW`) and without synchronous IO. IO-capable handles are
 opened synchronously and follow symlinks, so that they can back CRT IO.
 """
-handle(base::LocalBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true) = # FIXME: `follow` is not honoured: a handle with no access never follows, and one with access always does
+# FIXME: `follow` is not honoured: a handle with no access never follows, and one with access always does
+handle(base::LocalBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
     openat(target(base, path)..., access(read, write))
 
 function Base.close(hdl::LocalFileHandle)
@@ -664,7 +665,8 @@ Base.readlink(hdl::LocalFileHandle) = (checkopen(hdl); WindowsPath(reparsetarget
 function Base.symlink(target::WindowsPath, base::LocalBase, path::WindowsPath)
     directory = isdir(if isabsolute(target) stat(LocalFilesystem(), target) else stat(base, joinpath(something(parent(path), path), target)) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
-    ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(String(target))::Ptr{UInt16}, flags::UInt32)::UInt8
+    ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(fullpath(base, path))::Ptr{UInt16},
+                                               Base.cwstring(String(target))::Ptr{UInt16}, flags::UInt32)::UInt8
     iszero(ok) && failed("CreateSymbolicLinkW")
     nothing
 end

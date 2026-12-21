@@ -59,7 +59,9 @@ Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <:
 
 function Base.joinpath(a::FilePath, b::FilePath)
     a.fs === b.fs ||
-        throw(ArgumentError("Cannot join $a with $b, a path of a different filesystem. Join with its pure path (`convert($(typeof(b.path)), path)`) instead, if it should be reinterpreted within the first filesystem."))
+        throw(ArgumentError(string("Cannot join $a with $b, a path of a different filesystem. ",
+                                   "Join with its pure path (`convert($(typeof(b.path)), path)`) instead, ",
+                                   "if it should be reinterpreted within the first filesystem.")))
     FilePath(a.fs, joinpath(a.path, b.path))
 end
 
@@ -89,7 +91,6 @@ for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(
     @eval $f(path::ActualPath; kwargs...) = $f(base(path), path.path; kwargs...)
 end
 
-
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
     @eval Base.$f(path::ActualPath) = $f(stat(path))
 end
@@ -118,6 +119,7 @@ Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path
 for (f, arguments) in METADATA
     @eval $f(path::ActualPath, $(arguments...)) = ($f(base(path), path.path, $(map(argument -> first(argument.args), arguments)...)); path)
 end
+
 Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
 
 # Copying and moving
@@ -289,7 +291,8 @@ pathtype(::Type{<:AbstractFilesystem{PathHandle{F, P}}}) where {F, P} = P
 
 filesystem(hdl::PathHandle) = hdl.fs
 
-handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false, follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
+handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false,
+       follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
     PathHandle(fs, path, follow)
 
 for f in (:children, :(Base.lstat), :(Base.readlink), :(Base.open))

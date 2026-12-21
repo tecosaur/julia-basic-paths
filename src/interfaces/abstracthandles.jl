@@ -1,26 +1,18 @@
 abstract type _AbstractResolvable{H} end # Internal implementation detail
 
 """
-    AbstractHandle{T}
+    AbstractHandle{H}
 
-Abstract supertype for *handles* to concrete resources.
+Abstract supertype of *handles*, where `H` is the concrete handle type.
 
-An `AbstractHandle` represents an authoritative, temporal reference to a
-resource, such as a file, directory, socket, or other system-managed object.
-Unlike paths, handles do not describe *where* a resource is located, but instead
-refer directly to the resource itself.
+A handle refers to a resource itself, such as an open file or directory, where
+a path describes a location that is looked up on each use. A handle is made by
+resolving an [`AbstractResolvable`](@ref) with [`handle`](@ref). Code that
+uses a resource more than once should take a handle, so that each use is of
+the same resource (avoiding time-of-check to time-of-use faults).
 
-Handles are typically produced by resolving an [`AbstractResolvable`](@ref)
-value via [`handle`](@ref). Operations that interact with the external world
-(e.g. reading, writing, renaming) should prefer working with handles rather than
-paths in order to avoid time-of-check/time-of-use (TOCTTOU) issues.
-
-`AbstractHandle` subtypes may encapsulate operating system resources (such as
-file descriptors) or virtual resources provided by a filesystem or service.
-
-!!! note
-    Handles are authoritative and may become invalid over time (e.g. after
-    being closed). They should not be treated as stable identifiers.
+A handle may wrap a resource of the operating system (a file descriptor) or
+one of a virtual filesystem. It stops being valid once closed.
 """
 abstract type AbstractHandle{H} <: _AbstractResolvable{AbstractHandle{H}} end
 

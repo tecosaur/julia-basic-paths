@@ -243,7 +243,6 @@ unsupported(operation::String, base::FilesystemBase, path) =
 Base.isopen(::AbstractFileHandle) = true
 Base.close(::AbstractFileHandle) = nothing
 
-
 for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::AbstractFileHandle) = !iszero(uperm(stat(hdl)) & $bit)
     @eval Base.$f(base::FilesystemBase, path::AbstractPath) = !iszero(uperm(stat(base, path)) & $bit)
@@ -506,13 +505,16 @@ Find the most steps one could take starting from a path:
 maxdepth(path) = mapreducepath(_ -> nothing, _ -> 1, (_, dmax) -> dmax + 1, depths -> maximum(depths, init=0), path)
 ```
 """
-function mapreducepath(branchfn::FB, leaffn::FL, mergefn::FM, reducefn::FR, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FB <: Function, FL <: Function, FM <: Function, FR <: Function, FI <: Function}
+function mapreducepath(branchfn::FB, leaffn::FL, mergefn::FM, reducefn::FR, path::Path;
+                       ignore::FI = Returns(false), followlinks::Bool = false) where {
+                           FB <: Function, FL <: Function, FM <: Function, FR <: Function, FI <: Function}
     within = NTuple{2, UInt}[]
     followlinks && push!(within, fileid(path))
     MapReducer(branchfn, leaffn, mergefn, reducefn, ignore, followlinks, within)(path)
 end
 
-mapreducepath(branchfn::FB, leaffn::FL, op::FO, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FB <: Function, FL <: Function, FO <: Function, FI <: Function} =
+mapreducepath(branchfn::FB, leaffn::FL, op::FO, path::Path; ignore::FI = Returns(false),
+              followlinks::Bool = false) where {FB <: Function, FL <: Function, FO <: Function, FI <: Function} =
     mapreducepath(branchfn, leaffn, SeededFold(op), identity, path; ignore, followlinks)
 
 mapreducepath(nodefn::FN, op::FO, path::Path; ignore::FI = Returns(false), followlinks::Bool = false) where {FN <: Function, FO <: Function, FI <: Function} =

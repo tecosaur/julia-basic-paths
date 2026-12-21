@@ -4,8 +4,8 @@
 Abstract type for *paths*, defined by a series of segments of type `T` that
 describe a location of type `L`.
 
-This can be thought of as an analogue of `Vector{T}`, with extra semantics, an
-in fact can be iterated over and `collect`ed into a `Vector{T}` .
+This can be thought of as an analogue of `Vector{T}`, with extra semantics, and
+in fact can be iterated over and `collect`ed into a `Vector{T}`.
 
 See also: [`PlainPath`](@ref).
 
@@ -45,7 +45,8 @@ struct RelativePath{H <: AbstractHandle, P <: AbstractPath{<:Any, Unhandleable}}
     path::P
     function RelativePath(parent::H, path::P) where {H <: AbstractHandle, P <: AbstractPath{<:Any, Unhandleable}}
         isabsolute(path) &&
-            throw(ArgumentError("Cannot locate the absolute path $path relative to a handle, as the handle would be ignored. Use a relative path, or resolve $path within the filesystem itself."))
+            throw(ArgumentError(string("Cannot locate the absolute path $path relative to a handle, as the handle would be ignored. ",
+                                       "Use a relative path, or resolve $path within the filesystem itself.")))
         new{H, P}(parent, path)
     end
 end

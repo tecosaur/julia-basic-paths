@@ -54,7 +54,8 @@ end
 
 # Posix
 
-Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{PosixPath}, segment::AbstractString, multipart::Bool = true) where {T <: PlainPath}
+Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{PosixPath}, segment::AbstractString,
+                                                      multipart::Bool = true) where {T <: PlainPath}
     if isempty(segment)
         InvalidSegment{T}(segment, :empty)
     elseif !multipart && (segment == "." || segment == "..")

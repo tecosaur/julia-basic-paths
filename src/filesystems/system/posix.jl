@@ -1,4 +1,4 @@
-using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
+using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_CREAT, JL_O_EXCL, JL_O_APPEND, JL_O_TRUNC, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
 # and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handlelink`, `handleaccess`, `kernelcopy`,
@@ -35,10 +35,8 @@ handle(base::LocalBase, path::PosixPath; read::Bool = false, write::Bool = false
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
-    err = @ccall close(hdl.fd::RawFD)::Int
-    if err < 0
-        throw(SystemError("close"))
-    end
+    (@ccall close(hdl.fd::RawFD)::Cint) < 0 && throw(SystemError("close"))
+    nothing
 end
 
 function reopen(hdl::LocalFileHandle, flags::Integer)
@@ -64,9 +62,7 @@ function Base.show(io::IO, hdl::LocalFileHandle)
     print(io, ')')
 end
 
-# AbstractFilesystem interface
-
-# TODO
+# Opening
 
 function openflags(; read     :: Union{Bool, Nothing} = nothing,
                      write    :: Union{Bool, Nothing} = nothing,
@@ -76,16 +72,16 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
                      exclusive :: Bool = false)
     opts = Base.open_flags(; read, write, create, truncate, append)
     flags = if opts.read && (opts.write || opts.append)
-        Base.Filesystem.JL_O_RDWR
+        JL_O_RDWR
     elseif opts.write
-        Base.Filesystem.JL_O_WRONLY
+        JL_O_WRONLY
     else
-        Base.Filesystem.JL_O_RDONLY
+        JL_O_RDONLY
     end
-    opts.create && (flags |= Base.Filesystem.JL_O_CREAT)
-    exclusive && (flags |= Base.Filesystem.JL_O_EXCL)
-    opts.append && (flags |= Base.Filesystem.JL_O_APPEND)
-    opts.truncate && (flags |= Base.Filesystem.JL_O_TRUNC)
+    opts.create && (flags |= JL_O_CREAT)
+    exclusive && (flags |= JL_O_EXCL)
+    opts.append && (flags |= JL_O_APPEND)
+    opts.truncate && (flags |= JL_O_TRUNC)
     flags
 end
 
@@ -93,7 +89,8 @@ const STREAM_NAME = "<LocalFilesystem>" # spares `fdio` formatting a name from t
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     flags = openflags(; kwargs...)
-    fd, own = if hdl.flags == flags; (hdl.fd, false) else (reopen(hdl, flags).fd, true) end
+    own = hdl.flags != flags
+    fd = if own reopen(hdl, flags).fd else hdl.fd end
     io = fdio(STREAM_NAME, reinterpret(Int32, fd), own)
     io._dolock = lock
     io
@@ -130,10 +127,10 @@ function statinterpret(desc::Union{String, RawFD}, si::StatForm, err::Int32)
         Int32(err))
 end
 
-function Base.stat(path::LocalFileHandle)
-    checkopen(path)
+function Base.stat(hdl::LocalFileHandle)
+    checkopen(hdl)
     statbuf = Ref{StatForm}()
-    err = @ccall fstat(path.fd::Cint, statbuf::Ref{StatForm})::Int32
+    err = @ccall fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
     err < 0 && throw(SystemError("fstat"))
     statinterpret("<LocalFileHandle>", statbuf[], err)
 end
@@ -171,7 +168,7 @@ for f in Symbol[
     :mtime,
     :ctime,
 ]
-    @eval (Base.$f)(path::LocalFileHandle)  = ($f)(stat(path))
+    @eval Base.$f(hdl::LocalFileHandle) = $f(stat(hdl))
 end
 
 # Directory iterator
@@ -240,7 +237,9 @@ struct DirEntry <: AbstractResolvable{LocalFileHandle}
 end
 
 function dirfd(entry::DirEntry)
-    isopen(entry.reader) || throw(ArgumentError("The directory that the entry $(entry.name) was read from has been closed. Use the entry while iterating `children`, or keep its path with `convert`."))
+    isopen(entry.reader) ||
+        throw(ArgumentError(string("The directory that the entry $(entry.name) was read from has been closed. ",
+                                   "Use the entry while iterating `children`, or keep its path with `convert`.")))
     entry.reader.fd
 end
 
@@ -298,8 +297,9 @@ function Base.iterate(reader::DirReader, ::Nothing)
         reader.pos += @inbounds buf[dent + DENT_RECLEN_OFFSET + 1] | UInt16(buf[dent + DENT_RECLEN_OFFSET + 2]) << 8
         DENT_SKIPS_UNNUMBERED && iszero(GC.@preserve buf unsafe_load(Ptr{UInt64}(pointer(buf, dent + 1)))) && continue
         nameoffset = dent + DENT_NAME_OFFSET + 1
-        @inbounds (buf[nameoffset] == UInt8('.') && (iszero(buf[nameoffset + 1]) || buf[nameoffset + 1] == UInt8('.') && iszero(buf[nameoffset + 2]))) && continue
-        return DirEntry(reader, GC.@preserve(buf, unsafe_string(pointer(buf, nameoffset))), @inbounds buf[dent + DENT_TYPE_OFFSET + 1]), nothing
+        name = GC.@preserve buf unsafe_string(pointer(buf, nameoffset))
+        name in (".", "..") && continue
+        return DirEntry(reader, name, @inbounds buf[dent + DENT_TYPE_OFFSET + 1]), nothing
     end
 end
 

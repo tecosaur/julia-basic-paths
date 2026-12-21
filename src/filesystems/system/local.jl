@@ -2,24 +2,17 @@ typegroup
     """
         LocalFilesystem <: AbstractFilesystem{LocalFileHandle}
 
-    Filesystem representing the host operating system's local filesystem.
-
-    `LocalFilesystem` provides access to files and directories managed by the
-    underlying OS, using native path resolution and handle semantics.
-
-    Handles produced by this filesystem typically wrap operating system file
-    descriptors or equivalent native resources.
+    The filesystem of the operating system that Julia is running on. Path
+    literals without a flag, `p"..."`, are paths in it.
     """
     struct LocalFilesystem <: AbstractFilesystem{LocalFileHandle} end
 
     """
         LocalFileHandle <: AbstractFileHandle{LocalFilesystem}
 
-    Handle to a resource on the local filesystem.
-
-    A `LocalFileHandle` represents an authoritative reference to a local filesystem
-    object, typically backed by an operating system file descriptor. Operations on
-    this handle interact directly with the underlying OS resource.
+    A handle to a file or directory of the local filesystem: an open file
+    descriptor, or a `HANDLE` on Windows. It is closed by `close`, or when it is
+    garbage collected.
     """
     mutable struct LocalFileHandle <: AbstractFileHandle{LocalFilesystem, LocalFileHandle}
         const fd::Base.OS_HANDLE
@@ -43,9 +36,8 @@ pathtype(::Type{LocalFilesystem}) = PlatformPath
 """
     LocalFilepath (alias for FilePath{LocalFilesystem, $PlatformPath, LocalFileHandle})
 
-Filesystem path referring to a location on the local filesystem.
-
-This type supports pure path manipulation independently of filesystem state.
+A path in the local filesystem, which is what a path literal without a flag
+gives: `p"/usr/lib"`.
 """
 const LocalFilepath = FilePath{LocalFilesystem, PlatformPath, LocalFileHandle}
 
@@ -53,14 +45,12 @@ LocalFilepath(path::PlatformPath) = FilePath(LocalFilesystem(), path)
 LocalFilepath(path::AbstractString) = LocalFilepath(PlatformPath(path))
 LocalFilepath(components::AbstractVector{<:AbstractString}) = LocalFilepath(PlatformPath(components))
 
-function Base.parse(::Type{LocalFilepath}, str::AbstractString)
-    LocalFilepath(parse(PlatformPath, str))
-end
+Base.parse(::Type{LocalFilepath}, text::AbstractString) = LocalFilepath(parse(PlatformPath, text))
 
 function Base.show(io::IO, path::LocalFilepath)
     print(io, "p\"")
     for (i, segment) in enumerate(path)
-        i > (1 + isone(path.path.path.rootsep)) && print(io, '/')
+        i > (1 + isone(genericpath(path).rootsep)) && print(io, '/')
         print(io, segment)
     end
     print(io, '"')
@@ -70,11 +60,8 @@ const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 
 # Helpers shared by the platform backends
 
-function checkopen(hdl::LocalFileHandle)
-    if !isopen(hdl)
-        throw(ArgumentError("File handle is not open"))
-    end
-end
+checkopen(hdl::LocalFileHandle) =
+    isopen(hdl) || throw(ArgumentError("The file handle has been closed. Take a new one with `handle`."))
 
 function joinname(dir::LocalFilepath, name::AbstractString)
     gdir = genericpath(dir)
@@ -109,5 +96,3 @@ Base.convert(::Type{LocalFilepath}, path::LocalRelpath) = joinpath(convert(Local
 Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
 Base.print(io::IO, resource::LocalResource) = print(io, String(resource))
 Base.arg_gen(resource::LocalResource) = [String(resource)]
-
-# Generic methods of the AbstractFilesystem interface
