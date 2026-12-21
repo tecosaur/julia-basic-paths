@@ -240,6 +240,15 @@ end
 
 joinname(dir::PlainPath{Unhandleable}, name::Union{String, SubString{String}}) = rewrap(joinname(genericpath(dir), name))
 
+# The path that is the one segment `name`, which is taken to be valid
+segment(::Type{P}, name::String) where {P <: PlainPath{Unhandleable}} = P(GenericPlainPath{P}(name, 0, 0))
+
+# Whether `path` is one name: a single segment that is neither of the pseudo-directories
+function isname(path::P) where {P <: PlainPath}
+    (; data, rootsep, lastsep) = genericpath(path)
+    iszero(rootsep) && iszero(lastsep) && !isempty(data) && data != pseudoself(P) && data != pseudoparent(P)
+end
+
 # Optional API
 
 """

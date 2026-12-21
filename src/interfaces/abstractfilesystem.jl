@@ -66,8 +66,14 @@ and any other with a `SystemError` of the `errno` that fits.
 handle(base, path; read, write, follow) :: AbstractFileHandle
 stat(base, path)                :: Status
 open(base, path; lock, read)    :: IO
-children(base, path)            :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
+children(base, path)            :: Union{Nothing, Pair{<:AbstractFileHandle}}
 ```
+
+`children` gives a handle to the directory and what is within it, as
+`dir => items`, or `nothing` if `path` does not lead to a directory. Each item
+is a name, or `name => kind` where the listing tells what kind of thing it is,
+as the type bits of a mode (`S_IFDIR` and the like). `children(path)` makes an
+[`Entry`](@ref) of each.
 
 A `Status` is a `StatStruct` of Base's or an [`AbstractStatus`](@ref), such as
 a [`FileStatus`](@ref). `stat` of a path that leads nowhere is not an error:
@@ -80,7 +86,6 @@ along with the operations on a handle itself:
 filesystem(::AbstractFileHandle) :: AbstractFilesystem
 stat(::AbstractFileHandle)       :: Status
 open(::AbstractFileHandle; lock) :: IO
-children(::AbstractFileHandle)   :: Union{Nothing, iterator of AbstractResolvable{<:AbstractFileHandle}}
 ```
 
 A handle is whatever authoritative reference the filesystem has to a resource:
@@ -90,7 +95,7 @@ release, it also implements `isopen` and `close`.
 
 A filesystem with nothing more than a path to refer to a resource by can name
 [`PathHandle`](@ref) as its handle type. It then implements only `stat`, `open`
-and `children` for itself and a path, with `children` returning `FilePath`s.
+and `children` for itself and a path.
 
 From these come `read`, and for a handle the predicates and accessors that are
 derived from `stat`:
@@ -426,9 +431,6 @@ end
 entrynames(::Nothing) = String[]
 donewith(entries) = nothing
 
-# The kind of an entry as the listing of its directory told it, in the bits of a mode (`S_IFDIR` and the like), if it did
-listedkind(entry) = nothing
-
 """
     removetree(base, path)
 
@@ -538,7 +540,7 @@ Base.readlink(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
 Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath) = unlinked("hardlink", base, path, tobase)
 
 """
-    children(path::Path) -> Union{Nothing, iterator of Path}
+    children(path::Path) -> Union{Nothing, iterator of Entry}
 
 The entries of the directory that `path` resolves to, or `nothing` if it does
 not resolve to a directory.
@@ -586,12 +588,7 @@ struct SeededFold{O} <: Function
     op::O
 end
 
-function (fold::SeededFold)(seed, values)
-    for value in values
-        seed = fold.op(seed, value)
-    end
-    seed
-end
+(fold::SeededFold)(seed, values) = foldl(fold.op, values; init = seed)
 
 (m::MapReducer)(node) = m(node, children(node))
 

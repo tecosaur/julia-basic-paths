@@ -90,9 +90,13 @@ Base.basename(path::RelativePath) = basename(path.path)
 
 # Reading
 
-for f in (:handle, :children, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+for f in (:handle, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(path::ActualPath; kwargs...) = $f(base(path), path.path; kwargs...)
 end
+
+# What the entries of the directory at `path` from `base` give as its path, unless they are told another
+directory(fs::AbstractFilesystem, path::PlainPath{Unhandleable}) = FilePath(fs, path)
+directory(hdl::AbstractFileHandle, path::PlainPath{Unhandleable}) = RelativePath(hdl, path)
 
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
     @eval Base.$f(path::ActualPath) = $f(stat(path))
@@ -300,7 +304,7 @@ handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, wr
        follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
     PathHandle(fs, path, follow)
 
-for f in (:children, :(Base.lstat), :(Base.readlink), :(Base.open))
+for f in (:(Base.lstat), :(Base.readlink), :(Base.open))
     @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
 end
 

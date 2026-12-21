@@ -204,11 +204,9 @@ access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
 
 """
     handle(base, path::WindowsPath; read::Bool = false, write::Bool = false)
-    handle(entry::DirEntry; read::Bool = false, write::Bool = false)
 
 Open a `LocalFileHandle` with the requested access (defaulting to none, the
-analogue of posix `O_PATH`). Given a `DirEntry`, the name is resolved relative
-to the entry's pinned directory handle, not via its full path.
+analogue of posix `O_PATH`).
 
 Attribute-only handles (no access) are opened on the reparse point itself
 (like posix `O_NOFOLLOW`) and without synchronous IO. IO-capable handles are
@@ -387,67 +385,35 @@ garbage collection) so that entries remain resolvable, and re-iterating a
 live reader rewinds it.
 """
 mutable struct DirReader
-    const dir::LocalFilepath
-    const fd::WindowsRawSocket
+    const dir::LocalFileHandle
     const buf::Vector{UInt8}
-    open::Bool
     pos::Int
     len::Int
     restart::Bool
 end
 
-DirReader(fd::WindowsRawSocket, dir::LocalFilepath) =
-    finalizer(close, DirReader(dir, fd, Vector{UInt8}(undef, DIRENT_BUFFER_BYTES), true, 0, 0, true))
+DirReader(fd::WindowsRawSocket) =
+    finalizer(close, DirReader(LocalFileHandle(fd, DIRECTORY_ACCESS, true), Vector{UInt8}(undef, DIRENT_BUFFER_BYTES), 0, 0, true))
 
-Base.isopen(reader::DirReader) = reader.open
+Base.isopen(reader::DirReader) = isopen(reader.dir)
 Base.IteratorSize(::Type{DirReader}) = Base.SizeUnknown()
-Base.eltype(::Type{DirReader}) = DirEntry
+Base.eltype(::Type{DirReader}) = Pair{String, UInt16}
 
 Base.show(io::IO, reader::DirReader) =
     print(io, "DirReader(", reader.dir, if isopen(reader) "" else ", closed" end, ")")
 
-function Base.close(reader::DirReader)
-    isopen(reader) || return
-    reader.open = false
-    err = @ccall "kernel32".CloseHandle(reader.fd::WindowsRawSocket)::Cint
-    iszero(err) && failed("CloseHandle")
-end
-
-"""
-    DirEntry
-
-An entry of a directory being read by a `DirReader`: a name and the file
-attributes reported for it. `parent(entry)` gives its directory,
-`joinpath(entry)` its own path, and `handle(entry)`
-opens it relative to the pinned directory handle, so no path component above
-it is re-resolved from the root.
-"""
-struct DirEntry <: AbstractResolvable{LocalFileHandle}
-    reader::DirReader
-    name::String
-    attrs::UInt32
-end
-
-Base.basename(entry::DirEntry) = entry.name
-Base.parent(entry::DirEntry) = entry.reader.dir
-Base.joinpath(entry::DirEntry, rest::WindowsPath...) = joinpath(joinname(entry.reader.dir, entry.name), rest...)
-target(entry::DirEntry) = entry.reader.fd, transcode(UInt16, entry.name)
-handle(entry::DirEntry; read::Bool = false, write::Bool = false) = openat(target(entry)..., access(read, write))
-Base.open(entry::DirEntry; kwargs...) = openio(entry.reader.fd, entry.name; kwargs...)
-
-Base.convert(::Type{LocalFilepath}, entry::DirEntry) = joinname(LocalFilepath(WindowsPath(finalpath(entry.reader.fd))), entry.name)
-
-Base.show(io::IO, entry::DirEntry) = print(io, "DirEntry(", joinpath(entry), ')')
+Base.close(reader::DirReader) = close(reader.dir)
 
 donewith(reader::DirReader) = close(reader)
 
-opendir(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, dir::LocalFilepath) =
-    DirReader(ntopen(root, wname, DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS), dir)
+# An empty name relative to a handle reopens the pinned directory itself (verified; rejected for file objects)
+function children(base::LocalBase, path::WindowsPath)
+    reader = DirReader(ntopen(target(base, path)..., DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS))
+    reader.dir => reader
+end
 
-children(base::LocalBase, path::WindowsPath) = opendir(target(base, path)..., LocalFilepath(path))
-children(entry::DirEntry) = opendir(target(entry)..., joinpath(entry))
-# An empty name relative to the handle reopens the pinned directory itself (verified; rejected for file objects)
-children(hdl::LocalFileHandle) = (checkopen(hdl); opendir(hdl.fd, UInt16[], convert(LocalFilepath, hdl)))
+# A relative path is made absolute, so that what is listed can still be found once the working directory has changed
+directory(::LocalFilesystem, path::WindowsPath) = LocalFilepath(if isabsolute(path) path else joinpath(WindowsPath(pwd()), path) end)
 
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
@@ -463,7 +429,7 @@ function Base.iterate(reader::DirReader, ::Nothing)
             iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
             restart = UInt8(reader.restart)
             status = @ccall "ntdll".NtQueryDirectoryFile(
-                reader.fd::WindowsRawSocket,
+                reader.dir.fd::WindowsRawSocket,
                 C_NULL::Ptr{Cvoid},            # Event
                 C_NULL::Ptr{Cvoid},            # ApcRoutine
                 C_NULL::Ptr{Cvoid},            # ApcContext
@@ -492,17 +458,15 @@ function Base.iterate(reader::DirReader, ::Nothing)
         namelen = field(FBDI_NAMELEN_OFFSET) ÷ sizeof(UInt16)
         name = transcode(String, collect(reinterpret(UInt16, view(buf, record + FBDI_NAME_OFFSET + 1:record + FBDI_NAME_OFFSET + 2 * namelen))))
         (name == "." || name == "..") && continue
-        return DirEntry(reader, name, field(FBDI_ATTRS_OFFSET)), nothing
+        return name => kind(field(FBDI_ATTRS_OFFSET)), nothing
     end
 end
 
-Base.islink(entry::DirEntry) = !iszero(entry.attrs & FILE_ATTRIBUTE_REPARSE_POINT)
-
-# The attributes are the `d_type` fast path; a link reports its target, as on posix
-Base.isdir(entry::DirEntry) =
-    if islink(entry) isdir(stat(entry)) else !iszero(entry.attrs & FILE_ATTRIBUTE_DIRECTORY) end
-Base.isfile(entry::DirEntry) =
-    if islink(entry) isfile(stat(entry)) else iszero(entry.attrs & FILE_ATTRIBUTE_DIRECTORY) end
+# What the attributes of an entry say it is, as the type bits of a mode: a link before a directory, as a link to one is both
+function kind(attrs::UInt32)
+    iszero(attrs & FILE_ATTRIBUTE_REPARSE_POINT) || return S_IFLNK
+    if iszero(attrs & FILE_ATTRIBUTE_DIRECTORY) S_IFREG else S_IFDIR end
+end
 
 # The `stat` of what `wname` leads to from `root`, opened for `desired`, or of nothing where it leads nowhere
 function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32, desc::String)
@@ -524,8 +488,6 @@ end
 # Any real access opens the target of a link, like posix `fstatat` without `AT_SYMLINK_NOFOLLOW`, where no access opens the link itself
 Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., FILE_READ_ATTRIBUTES, String(path))
 Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., 0x00000000, String(path))
-Base.stat(entry::DirEntry) = statat(target(entry)..., FILE_READ_ATTRIBUTES, "<DirEntry>")
-Base.lstat(entry::DirEntry) = statat(target(entry)..., 0x00000000, "<DirEntry>")
 
 # Extra methods: filesystem details
 #
@@ -543,7 +505,6 @@ end
 
 for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), (:isexecutable, GENERIC_EXECUTE))
     @eval Base.$f(base::LocalBase, path::WindowsPath) = canopen(target(base, path)..., $desired)
-    @eval Base.$f(entry::DirEntry) = canopen(target(entry)..., $desired)
     @eval Base.$f(hdl::LocalFileHandle) = $f(LocalFilesystem(), WindowsPath(finalpath(hdl)))
 end
 

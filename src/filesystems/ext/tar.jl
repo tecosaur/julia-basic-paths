@@ -138,7 +138,7 @@ Base.readlink(archive::TarArchive, path::PosixPath) = PosixPath(member(archive, 
 function children(archive::TarArchive, path::PosixPath)
     names = get(archive.listing, memberkey(String(path)), nothing)
     isnothing(names) && return
-    [FilePath(archive, joinpath(path, PosixPath(name))) for name in names]
+    PathHandle(archive, path) => names
 end
 
 function Base.open(archive::TarArchive, path::PosixPath; kwargs...)

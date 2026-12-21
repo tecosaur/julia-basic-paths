@@ -14,7 +14,6 @@ struct CountingFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle} <: L
 end
 
 const CountingBase = LayerBase{<:CountingFilesystem}
-const CountingResource = Union{LayerHandle{<:CountingFilesystem}, LayerEntry{<:CountingFilesystem}}
 
 function tally!(base, operation::Symbol)
     key = (operation, base isa CountingFilesystem)
@@ -22,7 +21,7 @@ function tally!(base, operation::Symbol)
     calls[key] = get(calls, key, 0) + 1
 end
 
-for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm))
+for f in (:handle, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm))
     operation = QuoteNode(Symbol(last(split(string(f), '.'))))
     @eval function $f(base::CountingBase, path::AbstractPath; kwargs...)
         tally!(base, $operation)
@@ -30,11 +29,16 @@ for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(B
     end
 end
 
-for f in (:children, :(Base.stat), :(Base.open))
+function children(base::CountingBase, path::AbstractPath)
+    tally!(base, :children)
+    @invoke children(base::LayerBase, path::AbstractPath)
+end
+
+for f in (:(Base.stat), :(Base.open))
     operation = QuoteNode(Symbol(last(split(string(f), '.'))))
-    @eval function $f(resource::CountingResource; kwargs...)
-        tally!(resource, $operation)
-        @invoke $f(resource::Layered; kwargs...)
+    @eval function $f(hdl::LayerHandle{<:CountingFilesystem}; kwargs...)
+        tally!(hdl, $operation)
+        @invoke $f(hdl::LayerHandle; kwargs...)
     end
 end
 

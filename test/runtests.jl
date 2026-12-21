@@ -122,7 +122,7 @@ end
         end
         kept = only(collect(Paths.children(p"$hdl/sub")))
         @test basename(kept) == "a b.txt" && isfile(kept)
-        @test sprint(show, kept) == "DirEntry(p\"sub/a b.txt\")"
+        @test sprint(show, kept) == "Entry(\"a b.txt\")" && kept isa Paths.Entry
         if POSIX # an entry outlives its reader, by the path or handle that the listing began from
             @test String(kept) == file && filesize(kept) == 1
             @test open(io -> read(io, String), kept) == "x" && read(handle(kept; read = true), String) == "x"
@@ -187,7 +187,7 @@ end
 Base.open(shelf::Shelf, path::PosixPath; kwargs...) = IOBuffer(shelf.books[String(basename(path))])
 function Paths.children(shelf::Shelf, path::PosixPath)
     String(path) == "/" || return
-    [Paths.FilePath(shelf, P("/" * name)) for name in sort!(collect(keys(shelf.books)))]
+    handle(shelf, path) => sort!(collect(keys(shelf.books)))
 end
 
 @testset "what a path is, as a filesystem tells it" begin
@@ -610,9 +610,9 @@ if POSIX
             @test !isopen(reader)
             @test_throws ArgumentError collect(reader)
             reader = Paths.children(h)
-            @test first(reader) isa Paths.DirEntry
+            @test first(reader) isa Paths.Entry
             @test isopen(reader)
-            @test first(reader) isa Paths.DirEntry
+            @test first(reader) isa Paths.Entry
             @test length(collect(reader)) == 5
             Sys.islinux() && @test openfds() == fds + 1
             @test sort(map(bname, Paths.children(h))) == ["a.txt", "empty", "linkdir", "linkfile", "sub"]
@@ -621,7 +621,7 @@ if POSIX
             @test sort(map(e -> String(joinpath(e).path), Paths.children(h))) == sort(readdir(d))
             @test only(joinpath(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == p"$h/sub/b.txt"
             @test only(parent(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == p"$h/sub"
-            @test only(sprint(show, x) for x in Paths.children(h) if bname(x) == "sub") == "DirEntry(p\"sub\")"
+            @test only(sprint(show, x) for x in Paths.children(h) if bname(x) == "sub") == "Entry(\"sub\")"
             found = Paths.LocalFilepath[]
             mapreducepath(Returns(nothing), e -> (isfile(e) && endswith(bname(e), ".txt") && push!(found, joinpath(e)); nothing), (_, _) -> nothing, root)
             @test sort(String.(found)) == [joinpath(d, "a.txt"), joinpath(d, "sub", "b.txt")]
@@ -648,7 +648,7 @@ if POSIX
             @test islink(lstat(located("linkfile"))) && islink(lstat(h, P("linkfile"))) && !islink(stat(located("linkfile")))
             @test read(located("sub", "b.txt"), String) == read(Paths.RelativePath(sub, P("b.txt")), String) == "yy"
             @test open(io -> read(io, String), lfs, pure("a.txt")) == open(io -> read(io, String), h, P("a.txt")) == "x"
-            @test map(bname, Paths.children(lfs, pure("sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
+            @test map(bname, Paths.children(Paths.FilePath(lfs, pure("sub")))) == map(bname, Paths.children(Paths.RelativePath(h, P("sub")))) == ["b.txt"]
             @test only(joinpath(e) for e in Paths.children(Paths.RelativePath(h, P("sub")))) == p"$h/sub/b.txt"
             @test !ispath(stat(located("nope")))
             @test_throws ArgumentError Paths.RelativePath(h, pure("a.txt"))
@@ -710,7 +710,7 @@ end
     @test only(joinpath(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == Paths.RelativePath(h, P("sub/b.txt"))
     @test only(parent(e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == Paths.RelativePath(h, P("sub"))
     @test only(joinpath(e, P("more")) for e in Paths.children(M("/sub"))) == M("/sub/b.txt/more")
-    @test only(sprint(show, e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "MemoryDirEntry(Paths.MemoryFilepath(\"sub/b.txt\"))"
+    @test only(sprint(show, e) for x in Paths.children(h) if bname(x) == "sub" for e in Paths.children(x)) == "Entry(\"b.txt\")"
     @test isnothing(Paths.children(handle(M("/a.txt"))))
     @test isnothing(Paths.children(M("/linkfile")))
     @test sprint(show, handle(M("/linkdir"))) == "Paths.handle(Paths.MemoryFilepath(\"/sub\"))"
@@ -748,7 +748,7 @@ end
     @test !islink(stat(M("/linkfile"))) && !islink(lstat(M("/a.txt")))
     @test open(io -> read(io, String), fs, P("/sub/b.txt")) == open(io -> read(io, String), sub, P("b.txt")) == "yy"
     @test read(Paths.RelativePath(sub, P("b.txt")), String) == read(handle(M("/sub/b.txt")), String) == "yy"
-    @test map(bname, Paths.children(fs, P("/sub"))) == map(bname, Paths.children(h, P("sub"))) == ["b.txt"]
+    @test map(bname, Paths.children(Paths.FilePath(fs, P("/sub")))) == map(bname, Paths.children(Paths.RelativePath(h, P("sub")))) == ["b.txt"]
     write(Paths.RelativePath(sub, P("c.txt")), "new")
     @test read(M("/sub/c.txt"), String) == "new"
     rm(M("/sub/c.txt"))
@@ -829,7 +829,7 @@ end
     @test mtime(M("/d")) > dirtime
     hdl, entry = handle(M("/d/t")), only(Paths.children(M("/d")))
     rm(M("/d/t"))
-    @test errno(() -> stat(hdl)) == errno(() -> read(hdl)) == errno(() -> stat(entry)) == Paths.ESTALE
+    @test errno(() -> stat(hdl)) == errno(() -> read(hdl)) == Paths.ESTALE && !ispath(stat(entry)) && !isfile(lstat(entry))
     dir = handle(M("/d"))
     rm(M("/d"))
     @test errno(() -> Paths.children(dir)) == Paths.ESTALE
@@ -946,7 +946,7 @@ function Paths.children(fs::KeyValueFilesystem, path::PosixPath)
     isprefix(fs, key) && !haskey(fs.objects, key) || return
     prefix = if isempty(key) "" else key * "/" end
     names = unique(first(eachsplit(chopprefix(object, prefix), '/')) for object in keys(fs.objects) if startswith(object, prefix))
-    [Paths.FilePath(fs, joinpath(path, P(String(name)))) for name in sort!(names)]
+    handle(fs, path) => sort!(names)
 end
 
 @testset "a filesystem in three methods" begin
@@ -966,7 +966,7 @@ end
     @test stat(src, P("a.jl")).size == stat(p"$root/src/a.jl").size == 5
     @test lstat(src, P("a.jl")).size == 5
     @test [String(basename(child)) for child in Paths.children(src)] == ["a.jl", "deep"]
-    @test [String(basename(child)) for child in Paths.children(src, P("deep"))] == ["b.jl"]
+    @test [String(basename(child)) for child in Paths.children(Paths.RelativePath(src, P("deep")))] == ["b.jl"]
     @test isnothing(Paths.children(p"$root/readme.md"))
     @test mapreducepath(_ -> 1, +, root) == 6
     @test mapreducepath(_ -> 0, filesize, +, root) == 11
@@ -1180,7 +1180,7 @@ end
         @test dir isa Paths.LayerHandle && Paths.filesystem(dir) === fs && isdir(dir)
         @test read(Paths.RelativePath(dir, P("deep.txt")), String) == read(handle(dir, P("deep.txt")), String) == "x"
         for entry in Paths.children(dir) # a local entry is only valid while its directory is being read
-            @test entry isa Paths.LayerEntry && handle(entry) isa Paths.LayerHandle && read(handle(entry), String) == "x"
+            @test entry isa Paths.Entry && handle(entry) isa Paths.LayerHandle && read(handle(entry), String) == "x"
             @test Paths.filesystem(entry) === fs && isfile(entry) && open(io -> read(io, String), entry) == "x"
             @test errno(() -> open(entry; write = true)) == errno(() -> handle(entry; write = true)) == Libc.EROFS
         end
@@ -1300,15 +1300,15 @@ end
     @test asked(() -> @test isfile(listed["link"]) && !isdir(listed["link"])) > 0
     @test filesize(listed["file"]) == filesize(listed["link"]) == 3
     for entry in Paths.children(inner)
-        @test Paths.listedkind(entry) == filemode(lstat(entry)) & 0o170000
+        @test entry.kind == filemode(lstat(entry)) & 0o170000
     end
     POSIX && mktempdir() do dir
         mkdir(joinpath(dir, "dir")); write(joinpath(dir, "file"), "abc"); symlink("file", joinpath(dir, "link"))
         for entry in Paths.children(parse(Paths.LocalFilepath, dir))
-            @test something(Paths.listedkind(entry), filemode(lstat(entry)) & 0o170000) == filemode(lstat(entry)) & 0o170000
+            @test iszero(entry.kind) || entry.kind == filemode(lstat(entry)) & 0o170000
         end
     end
-    @test isnothing(Paths.listedkind(first(Paths.children(Paths.root(Paths.MergedFilesystem(counting))))))
+    @test all(entry -> entry.kind == filemode(lstat(entry)) & 0o170000, Paths.children(Paths.root(Paths.MergedFilesystem(counting))))
 end
 
 @testset "which members of a union" begin
@@ -1337,10 +1337,10 @@ end
             @test ispath(@inferred stat(fs, P("/below.txt")))
             @test islink(@inferred lstat(fs, P("/link")))
             @test (@inferred readlink(fs, P("/link"))) == P("below.txt")
-            @test sort(map(String ∘ basename, Paths.children(fs, P("/")))) == ["above.txt", "below.txt", "link", "sub"]
+            @test sort(map(String ∘ basename, Paths.children(Paths.FilePath(fs, P("/"))))) == ["above.txt", "below.txt", "link", "sub"]
             @test (@inferred Paths.canonical(fs, P("/link"), true)).path == P("/below.txt")
             @test read(open(fs, P("/link")), String) == "below"
-            listed = Dict(basename(entry) => entry for entry in Paths.children(fs, P("/")))
+            listed = Dict(basename(entry) => entry for entry in Paths.children(Paths.FilePath(fs, P("/"))))
             @test parent(listed["link"]) == Paths.root(fs) && joinpath(listed["link"]) == Paths.FilePath(fs, P("/link"))
             @test joinpath(listed["sub"], P("deep.txt")) == Paths.FilePath(fs, P("/sub/deep.txt"))
             @test islink(listed["link"]) && isfile(listed["link"]) && !islink(listed["below.txt"]) && isdir(listed["sub"])
@@ -1349,7 +1349,7 @@ end
             @test isnothing(Paths.children(listed["below.txt"]))
             @test only(map(entry -> (basename(entry), filesize(entry)), Paths.children(listed["sub"]))) == ("deep.txt", 4)
             @test mapreducepath(_ -> 0, filesize, +, Paths.root(fs)) == 19
-            @test sprint(show, listed["sub"]) == "UnionEntry($(repr(Paths.FilePath(fs, P("/sub")))))"
+            @test sprint(show, listed["sub"]) == "Entry(\"sub\")" && listed["sub"].kind == Base.Filesystem.S_IFDIR
         end
         close(jail)
     end
@@ -1603,6 +1603,20 @@ end
     @test !samefile(handle(Paths.FilePath(kv, P("/a"))), handle(Paths.FilePath(kv, P("/b"))))
     snapshot = Paths.root(Paths.SnapshotFilesystem(Paths.ObjectStore(), mem))
     @test samefile(handle(p"$snapshot/a"), handle(p"$snapshot/b"))
+end
+
+@testset "a layer lists what any filesystem lists" begin
+    mem = Paths.root(Paths.MemoryFilesystem())
+    mkdir(p"$mem/dir"); write(p"$mem/dir/file", "xyz"); write(p"$mem/top", "t")
+    kv = Paths.FilePath(KeyValueFilesystem(Dict("dir/file" => "xyz", "top" => "t")), P("/"))
+    for inner in (mem, Paths.root(Paths.SnapshotFilesystem(Paths.ObjectStore(), mem)), kv)
+        root = Paths.root(Paths.ReadOnlyFilesystem(Paths.filesystem(inner)))
+        listed = Dict(basename(entry) => entry for entry in Paths.children(root))
+        @test listed["dir"] isa Paths.Entry && isdir(listed["dir"]) && isfile(listed["top"]) && parent(listed["top"]) == root
+        @test read(joinpath(only(Paths.children(listed["dir"]))), String) == "xyz"
+        @test mapreducepath(_ -> 0, filesize, +, root) == 4
+        @test @inferred(mapreducepath(_ -> 1, _ -> 0, +, root)) == 2
+    end
 end
 
 @testset "snapshots, whose handles are hashes" begin

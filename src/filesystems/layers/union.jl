@@ -156,87 +156,76 @@ function Base.readlink(fs::UnionFilesystem, path::PlainPath)
     member(readlink, fs, reached.holder, reached.path)
 end
 
-# The names within the directory `reached`, as the members that make it up give them and take them away
-function mergednames(fs::UnionFilesystem, reached::Reached)
-    kept, taken = String[], Set{String}()
+# The names in the directory `dir` of a member, each with the kind that the member's listing told for it, or zero
+function listing(member::AbstractFilesystem, dir::PlainPath)
+    found = children(member, dir)
+    isnothing(found) && return Pair{String, UInt16}[]
+    items = last(found)
+    try
+        Pair{String, UInt16}[named(item) for item in items]
+    finally
+        donewith(items)
+    end
+end
+
+# What is within the directory `reached`, as the members that make it up give and take away: each name is of the first to have it
+function merged(fs::UnionFilesystem, reached::Reached)
+    kept, taken = Pair{String, UInt16}[], Set{String}()
     for index in reached.below
         listed, marked = member(listing, fs, index, reached.path), marks(fs, index)
-        for name in listed
+        for (name, kind) in listed
             removal = marked && startswith(name, WHITEOUT)
-            removal || name in taken || push!(kept, name)
+            removal || name in taken || push!(kept, name => kind)
         end
-        for name in listed
+        for (name, _) in listed
             push!(taken, if marked chopprefix(name, WHITEOUT) else name end)
         end
     end
     kept
 end
 
-function children(fs::UnionFilesystem, path::PlainPath)
-    reached = locate(fs, path)
-    isdir(reached.st) || return
-    entries(fs, reached)
-end
-
-entries(fs::UnionFilesystem, dir::Reached) = [UnionEntry(fs, dir, name) for name in mergednames(fs, dir)]
-
 # Directory entries
 
 """
-    UnionEntry
+    Listed{F, P} <: AbstractFileHandle
 
-An entry of a directory of a union. It keeps where its directory was reached,
-and so is looked for only in the members that make that directory up. What it
-is found to be is kept from when it is first asked.
+A directory of a union as it was when listed: where it was reached, and so
+which members make it up. Its entries are looked for in those members alone,
+by name. It is a handle to list from and no more: `handle` of a path in a
+union gives a `PathHandle`.
 """
-mutable struct UnionEntry{F <: UnionFilesystem, P <: PlainPath, H <: AbstractFileHandle} <: AbstractResolvable{H}
-    const fs::F
-    const dir::Reached{P}
-    const name::String
-    reached::Union{Nothing, Reached{P}}
-    UnionEntry(fs::F, dir::Reached{P}, name::String) where {H, F <: UnionFilesystem{H}, P} = new{F, P, H}(fs, dir, name, nothing)
+struct Listed{F <: UnionFilesystem, P <: PlainPath} <: AbstractFileHandle{F, Listed{F, P}}
+    fs::F
+    reached::Reached{P}
 end
 
-filesystem(entry::UnionEntry) = entry.fs
-Base.basename(entry::UnionEntry) = entry.name
-Base.parent(entry::UnionEntry) = FilePath(entry.fs, entry.dir.path)
-Base.joinpath(entry::UnionEntry, rest::PlainPath{Unhandleable}...) = joinpath(FilePath(entry.fs, reached(entry).path), rest...)
+filesystem(listed::Listed) = listed.fs
 
-Base.show(io::IO, entry::UnionEntry) = print(io, "UnionEntry(", repr(joinpath(entry)), ')')
+found(listed::Listed, name::PlainPath) = Reached(listed.fs, listed.reached.below, listed.reached.path, String(name))
 
-reached(entry::UnionEntry{F, P}) where {F, P} =
-    @something entry.reached (entry.reached = Reached(entry.fs, entry.dir.below, entry.dir.path, entry.name))
+Base.lstat(listed::Listed, name::PlainPath) = found(listed, name).st
 
-Base.lstat(entry::UnionEntry) = reached(entry).st
-
-function Base.stat(entry::UnionEntry)
-    st = lstat(entry)
-    if islink(st) stat(entry.fs, reached(entry).path) else st end
+function Base.stat(listed::Listed, name::PlainPath)
+    reached = found(listed, name)
+    if islink(reached.st) stat(listed.fs, reached.path) else reached.st end
 end
 
-Base.islink(entry::UnionEntry) = islink(lstat(entry))
-
-for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
-    @eval Base.$f(entry::UnionEntry) = $f(stat(entry))
+for f in (:handle, :(Base.open), :(Base.readlink), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(listed.fs, joinname(listed.reached.path, String(name)); kwargs...)
 end
 
-for f in (:filemode, :filesize, :mtime, :ctime)
-    @eval Base.$f(entry::UnionEntry) = $f(present(stat(entry)))
+function children(listed::Listed, name::PlainPath)
+    reached = found(listed, name)
+    islink(reached.st) && return children(listed.fs, reached.path)
+    isdir(present(reached.st, reached.path)) || return
+    Listed(listed.fs, reached) => merged(listed.fs, reached)
 end
 
-for f in (:handle, :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(entry::UnionEntry; kwargs...) = $f(entry.fs, reached(entry).path; kwargs...)
+function children(fs::UnionFilesystem, path::PlainPath)
+    reached = locate(fs, path)
+    isdir(reached.st) || return
+    Listed(fs, reached) => merged(fs, reached)
 end
-
-function children(entry::UnionEntry)
-    here = reached(entry)
-    st = lstat(entry)
-    islink(st) && return children(entry.fs, here.path)
-    isdir(present(st)) || return
-    entries(entry.fs, here)
-end
-
-listing(member::AbstractFilesystem, dir::PlainPath) = entrynames(children(member, dir))
 
 function Base.open(fs::UnionFilesystem, path::PlainPath; kwargs...)
     modifies(openoptions(; kwargs...)) && unsupported("open", fs, path)

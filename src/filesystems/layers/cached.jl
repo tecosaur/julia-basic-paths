@@ -38,7 +38,7 @@ function Base.open(base::LayerBase{<:CachedFilesystem}, path::AbstractPath; kwar
     cached(() -> open(inner(base), path), filesystem(base), stat(inner(base), path); kwargs...)
 end
 
-function Base.open(resource::Union{LayerHandle{<:CachedFilesystem}, LayerEntry{<:CachedFilesystem}}; kwargs...)
-    modifies(openoptions(; kwargs...)) && return open(inner(resource); kwargs...)
-    cached(() -> open(inner(resource)), filesystem(resource), stat(inner(resource)); kwargs...)
+function Base.open(hdl::LayerHandle{<:CachedFilesystem}; kwargs...)
+    modifies(openoptions(; kwargs...)) && return open(hdl.handle; kwargs...)
+    cached(() -> open(hdl.handle), hdl.layer, stat(hdl.handle); kwargs...)
 end

@@ -186,29 +186,26 @@ end
 """
     DirReader
 
-Single-pass iterator over the entries of the directory `dir`; closed once
-exhausted or by `close`. Iterating a still-open reader again rewinds it.
+Single-pass iterator over the entries of a directory; closed once exhausted or
+by `close`. Iterating a still-open reader again rewinds it.
 
-`dir` is an absolute path when the listing began from a path, and a path from
-the handle when it began from a handle. An entry is opened and queried from
-the reader's descriptor while the reader is open, and by `dir` after.
+It gives each name with its kind, and `dir` is its descriptor as a handle,
+which the entries are reached through until the reader closes it.
 """
 mutable struct DirReader
-    const dir::Union{LocalFilepath, LocalRelpath}
-    const fd::RawFD
+    const dir::LocalFileHandle
     const stream::DirStream
     const buf::Memory{UInt8}
-    open::Bool
     pos::Int
     len::Int
 end
 
-DirReader(fd::RawFD, dir::Union{LocalFilepath, LocalRelpath}) = # a finalizer must not take the pool lock, so it drops its buffer instead
-    finalizer(reader -> release(reader, false), DirReader(dir, fd, dirstream(fd), acquirebuffer(), true, 0, 0))
+DirReader(fd::RawFD) = # a finalizer must not take the pool lock, so it drops its buffer instead
+    finalizer(reader -> release(reader, false), DirReader(LocalFileHandle(fd, DIRECTORY_FLAGS, true), dirstream(fd), acquirebuffer(), 0, 0))
 
-Base.isopen(reader::DirReader) = reader.open
+Base.isopen(reader::DirReader) = isopen(reader.dir)
 Base.IteratorSize(::Type{DirReader}) = Base.SizeUnknown()
-Base.eltype(::Type{DirReader}) = DirEntry
+Base.eltype(::Type{DirReader}) = Pair{String, UInt16}
 
 Base.show(io::IO, reader::DirReader) =
     print(io, "DirReader(", reader.dir, if isopen(reader) "" else ", closed" end, ")")
@@ -217,64 +214,31 @@ Base.close(reader::DirReader) = release(reader, true)
 
 function release(reader::DirReader, pool::Bool)
     isopen(reader) || return
-    reader.open = false
+    reader.dir.open = false
     pool && @lock DIRENT_BUFFERS_LOCK push!(DIRENT_BUFFERS, reader.buf)
-    closestream(reader.stream) < 0 && failed("close", reader.dir)
+    closestream(reader.stream) < 0 && failed("close", "")
 end
 
-"""
-    DirEntry
-
-An entry of a directory being read by a `DirReader`: a name and `d_type`
-within a known directory. `parent(entry)` is that directory and
-`joinpath(entry)` the entry's own path, each absolute or from the handle that
-the listing began from. It converts to the `LocalFilepath` of where it is.
-"""
-struct DirEntry <: AbstractResolvable{LocalFileHandle}
-    reader::DirReader
-    name::String
-    type::UInt8
-end
-
-# The descriptor and name to reach an entry by: its reader's while that is open, and its path's after
-function target(entry::DirEntry)
-    isopen(entry.reader) && return entry.reader.fd, entry.name
-    path = joinpath(entry)
-    dirfd(base(path)), String(path.path)
-end
-
-Base.convert(::Type{LocalFilepath}, entry::DirEntry) = convert(LocalFilepath, joinpath(entry))
-
-Base.basename(entry::DirEntry) = entry.name
-Base.parent(entry::DirEntry) = entry.reader.dir
-Base.joinpath(entry::DirEntry, rest::PosixPath...) = joinpath(joinname(entry.reader.dir, entry.name), rest...)
-handle(entry::DirEntry; read::Bool = false, write::Bool = false) =
-    openat(target(entry)..., accessflags(read, write))
-Base.open(entry::DirEntry; kwargs...) = openio(target(entry)...; kwargs...)
-
-function Base.show(io::IO, entry::DirEntry)
-    print(io, "DirEntry(")
-    show(io, LocalFilepath(joinpath(entry).path))
-    print(io, ')')
-end
-
-function opendir(dirfd::RawFD, name, dir::Union{LocalFilepath, LocalRelpath})
-    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
-    reinterpret(Int32, fd) >= 0 && return DirReader(fd, dir)
+function opendir(from::LocalBase, name)
+    fd = @ccall gc_safe = true openat(dirfd(from)::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
+    reinterpret(Int32, fd) >= 0 && return DirReader(fd)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || failed("list", name)
     nothing
 end
 
-children(::LocalFilesystem, path::PosixPath) =
-    opendir(RawFD(AT_FDCWD), path, if isabsolute(path) LocalFilepath(path) else joinpath(LocalFilepath(pwd()), path) end)
-children(dir::LocalFileHandle, path::PosixPath) = opendir(dirfd(dir), path, RelativePath(dir, path))
-children(dir::LocalFileHandle) = children(dir, PosixPath("."))
-children(entry::DirEntry) = opendir(target(entry)..., joinpath(entry))
+function children(base::LocalBase, path::PosixPath)
+    reader = opendir(base, path)
+    isnothing(reader) && return
+    reader.dir => reader
+end
+
+# A relative path is made absolute, so that what is listed can still be found once the working directory has changed
+directory(::LocalFilesystem, path::PosixPath) = LocalFilepath(if isabsolute(path) path else joinpath(PosixPath(pwd()), path) end)
 
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
     if !iszero(reader.len) # until it is first filled, a reader is still at the start
-        rewind(reader.stream) < 0 && failed("list", reader.dir)
+        rewind(reader.stream) < 0 && failed("list", "")
         reader.pos, reader.len = 0, 0
     end
     iterate(reader, nothing)
@@ -289,7 +253,7 @@ function Base.iterate(reader::DirReader, ::Nothing)
             if n <= 0
                 err = Libc.errno()
                 close(reader)
-                n < 0 && failed("list", reader.dir, err)
+                n < 0 && failed("list", "", err)
                 return
             end
             reader.pos, reader.len = 0, n
@@ -300,45 +264,10 @@ function Base.iterate(reader::DirReader, ::Nothing)
         nameoffset = dent + DENT_NAME_OFFSET + 1
         name = GC.@preserve buf unsafe_string(pointer(buf, nameoffset))
         name in (".", "..") && continue
-        return DirEntry(reader, name, @inbounds buf[dent + DENT_TYPE_OFFSET + 1]), nothing
+        # the types of a directory entry are the kinds of a mode, twelve bits down, and zero where the type is not known
+        return name => UInt16(@inbounds buf[dent + DENT_TYPE_OFFSET + 1]) << 12, nothing
     end
 end
-
-const DENT_TYPES = (
-    unknown = 0,
-    fifo = 1,
-    chardev = 2,
-    dir = 4,
-    blockdev = 6,
-    regular = 8,
-    link = 10,
-    socket = 12,
-    whiteout = 14,
-)
-
-Base.islink(entry::DirEntry) =
-    if entry.type == DENT_TYPES.unknown islink(lstat(entry)) else entry.type == DENT_TYPES.link end
-
-# The types of a directory entry are the kinds of a mode, twelve bits down
-listedkind(entry::DirEntry) = if entry.type != DENT_TYPES.unknown UInt16(entry.type) << 12 end
-
-for (func, dtval) in ((:isfifo, :fifo),
-                      (:ischardev, :chardev),
-                      (:isdir, :dir),
-                      (:isblockdev, :blockdev),
-                      (:isfile, :regular),
-                      (:issocket, :socket))
-    @eval function Base.$func(entry::DirEntry)
-        if entry.type in (DENT_TYPES.unknown, DENT_TYPES.link)
-            $func(stat(entry))
-        else
-            entry.type == DENT_TYPES.$dtval
-        end
-    end
-end
-
-Base.stat(entry::DirEntry) = statat(target(entry)..., 0, "<DirEntry>")
-Base.lstat(entry::DirEntry) = statat(target(entry)..., AT_SYMLINK_NOFOLLOW, "<DirEntry>")
 
 # Mutation
 
@@ -354,20 +283,20 @@ function Base.touch(base::LocalBase, path::PosixPath)
     close(openio(dir, path; write = true, create = true, truncate = false))
 end
 
-Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(dirfd(base), path, recursive)
-removetree(base::LocalBase, path::PosixPath) = removeat(dirfd(base), path, true)
+Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
+removetree(base::LocalBase, path::PosixPath) = removeat(base, path, true)
 
-function removeat(dirfd::RawFD, name, recursive::Bool)
-    iszero(@ccall gc_safe = true unlinkat(dirfd::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
+function removeat(dir::LocalBase, name, recursive::Bool)
+    iszero(@ccall gc_safe = true unlinkat(dirfd(dir)::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
     Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
     if recursive
-        reader = opendir(dirfd, name, LocalFilepath("."))
+        reader = opendir(dir, name)
         isnothing(reader) && failed("rm", name)
-        for entry in reader
-            removeat(reader.fd, entry.name, true)
+        for (within, _) in reader
+            removeat(reader.dir, within, true)
         end
     end
-    checked("rm", name, @ccall gc_safe = true unlinkat(dirfd::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
+    checked("rm", name, @ccall gc_safe = true unlinkat(dirfd(dir)::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
 end
 
 function Base.rename(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath; replace::Bool = true)
@@ -438,5 +367,4 @@ end
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::LocalFileHandle) = handleaccess(dirfd(hdl), $mode)
     @eval Base.$f(base::LocalBase, path::PosixPath) = accessat(dirfd(base), path, $mode, 0)
-    @eval Base.$f(entry::DirEntry) = accessat(target(entry)..., $mode, 0)
 end

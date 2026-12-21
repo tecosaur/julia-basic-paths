@@ -116,20 +116,17 @@ end
 
 handle(base::FilteredBase, path::AbstractPath; kwargs...) = LayerHandle(scoped(base, path), handle(inner(base), path; kwargs...))
 
-function handle(entry::LayerEntry{<:FilteredFilesystem}; kwargs...)
-    hdl = handle(entry.entry; kwargs...)
-    LayerHandle(entered(entry.layer, String(basename(entry)), hdl, entry.layer.ignorefile), hdl)
+function children(base::FilteredBase, path::AbstractPath)
+    found = children(inner(base), path)
+    isnothing(found) && return
+    layer, (dir, items) = scoped(base, path), found
+    at = self(dir)
+    function kept(item)
+        entry = Entry(dir, at, item)
+        !ignored(layer.scopes, entry.name, !islink(entry) && isdir(entry))
+    end
+    LayerHandle(layer, dir) => Iterators.filter(kept, items)
 end
-
-function listed(layer::FilteredFilesystem, entries)
-    isnothing(entries) && return
-    kept(entry) = !ignored(layer.scopes, String(basename(entry)), !islink(entry) && isdir(entry))
-    Iterators.map(entry -> LayerEntry(layer, entry), Iterators.filter(kept, entries))
-end
-
-children(base::FilteredBase, path::AbstractPath) = listed(scoped(base, path), children(inner(base), path))
-children(hdl::LayerHandle{<:FilteredFilesystem}) = listed(hdl.layer, children(hdl.handle))
-children(entry::LayerEntry{<:FilteredFilesystem}) = children(handle(entry))
 
 # Every handle is of its own view of the one filesystem
 for f in (:rename, :hardlink)

@@ -77,9 +77,10 @@ end
 
 # Where a handle, a path from one, and a directory entry are, for a command or a message
 
-const LocalResource = Union{LocalFileHandle, LocalRelpath, DirEntry}
+const LocalResource = Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}
 
 Base.convert(::Type{LocalFilepath}, path::LocalRelpath) = joinpath(convert(LocalFilepath, path.parent), path.path)
+Base.convert(::Type{LocalFilepath}, entry::Entry{LocalFileHandle}) = convert(LocalFilepath, joinpath(entry))
 Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
 Base.print(io::IO, resource::LocalResource) = print(io, String(resource))
 Base.arg_gen(resource::LocalResource) = [String(resource)]

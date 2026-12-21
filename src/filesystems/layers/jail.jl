@@ -1,5 +1,3 @@
-using Base.Filesystem: S_IFMT, S_IFDIR, S_IFREG, S_IFLNK, S_IFIFO, S_IFSOCK, S_IFCHR, S_IFBLK
-
 """
     JailedFilesystem(root::Path) <: LayerFilesystem
 
@@ -153,67 +151,14 @@ for f in (:isreadable, :iswritable, :isexecutable)
     end
 end
 
+# The directory is listed from a handle to it, which is not needed once the listing has one of its own
 function children(base::JailBase, path::AbstractPath)
     dir = within(base, path)
-    entries = children(dir)
-    isnothing(entries) && (close(dir); return)
-    here = LayerHandle(filesystem(base), dir)
-    Iterators.map(entry -> JailEntry(here, entry), entries)
-end
-
-children(hdl::LayerHandle{<:JailedFilesystem{F, H, P}}) where {F, H, P} = children(hdl, P(pseudoself(P)))
-
-# Directory entries
-
-"""
-    JailEntry
-
-An entry of a directory of a jail: the entry that the filesystem within gave,
-and a handle to the directory it is in. What it is in itself is as the listing told, or else asked of that
-entry, with no link followed. Whatever would follow a link (what it leads to,
-opening it, listing it) is resolved from the directory as any path of the jail
-is, so an entry that is a link leads no further than the jail does.
-"""
-struct JailEntry{J <: JailedFilesystem, H <: AbstractFileHandle, E} <: AbstractResolvable{LayerHandle{J, H}}
-    dir::LayerHandle{J, H}
-    entry::E
-end
-
-filesystem(entry::JailEntry) = filesystem(entry.dir)
-Base.basename(entry::JailEntry) = basename(entry.entry)
-Base.parent(entry::JailEntry) = entry.dir
-Base.joinpath(entry::JailEntry{<:JailedFilesystem{F, H, P}}, rest::P...) where {F, H, P} = joinpath(entry.dir, P(String(basename(entry))), rest...)
-
-Base.show(io::IO, entry::JailEntry) = print(io, "JailEntry(", repr(String(basename(entry))), ')')
-
-Base.lstat(entry::JailEntry) = lstat(entry.entry)
-
-function Base.stat(entry::JailEntry)
-    st = lstat(entry)
-    if islink(st) stat(joinpath(entry)) else st end
-end
-
-Base.ispath(entry::JailEntry) = ispath(stat(entry))
-
-# The kind of the entry itself, which asks nothing where the listing told it
-ownkind(entry::JailEntry) = @something listedkind(entry.entry) UInt16(filemode(lstat(entry)) & S_IFMT)
-
-Base.islink(entry::JailEntry) = ownkind(entry) == S_IFLNK
-
-for (f, asked) in ((:isdir, S_IFDIR), (:isfile, S_IFREG), (:isfifo, S_IFIFO), (:issocket, S_IFSOCK), (:ischardev, S_IFCHR), (:isblockdev, S_IFBLK))
-    @eval function Base.$f(entry::JailEntry)
-        kind = ownkind(entry)
-        kind == S_IFLNK && return $f(stat(joinpath(entry)))
-        kind == $asked
+    try
+        listed(filesystem(base), children(dir, self(dir).path))
+    finally
+        close(dir)
     end
-end
-
-for f in (:filemode, :filesize, :mtime, :ctime)
-    @eval Base.$f(entry::JailEntry) = $f(present(stat(entry)))
-end
-
-for f in (:handle, :children, :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(entry::JailEntry; kwargs...) = $f(joinpath(entry); kwargs...)
 end
 
 # Writing
@@ -240,6 +185,10 @@ end
 # Links
 
 Base.lstat(base::JailBase, path::AbstractPath) = statwithin(base, path, false)
+
+# One name beneath a handle, unfollowed, is in the directory of that handle and nowhere else
+Base.lstat(hdl::LayerHandle{<:JailedFilesystem}, path::PlainPath) =
+    if isname(path) lstat(hdl.handle, path) else statwithin(hdl, path, false) end
 Base.readlink(base::JailBase, path::AbstractPath) = resolved(readlink, base, path; follow = false)
 Base.symlink(target::PlainPath, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
 

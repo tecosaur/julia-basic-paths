@@ -203,6 +203,7 @@ Requires `fs.lock` to be held. Fails with `ENOTDIR` and `ELOOP`.
 """
 function lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0)
     for segment in path
+        segment == pseudoself(PosixPath) && continue
         dir = follow(fs, node, hops)
         isnothing(dir) && return
         isdirectory(dir) || failed("lookup", path, Libc.ENOTDIR)
@@ -210,8 +211,6 @@ function lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0
             fs.root
         elseif segment == pseudoparent(PosixPath)
             dir.parent
-        elseif segment == pseudoself(PosixPath)
-            dir
         else
             get(members(dir), segment, nothing)
         end
@@ -276,53 +275,23 @@ handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = fals
 
 # Directory entries
 
-"""
-    MemoryDirEntry
-
-An entry of a directory of a `MemoryFilesystem`, as it was named when listed.
-`parent(entry)` is that directory and `joinpath(entry)` the entry's own path,
-each absolute or from the handle that the listing began from.
-"""
-struct MemoryDirEntry <: AbstractResolvable{MemoryFileHandle}
-    node::Node
-    name::String
-    dir::Union{MemoryFilepath, RelativePath{MemoryFileHandle, PosixPath}}
-end
-
-filesystem(entry::MemoryDirEntry) = filesystem(base(entry.dir))
-Base.basename(entry::MemoryDirEntry) = entry.name
-Base.parent(entry::MemoryDirEntry) = entry.dir
-Base.joinpath(entry::MemoryDirEntry, rest::PosixPath...) = joinpath(entry.dir, PosixPath(entry.name), rest...)
-handle(entry::MemoryDirEntry; read::Bool = false, write::Bool = false) =
-    MemoryFileHandle(filesystem(entry), resolve(filesystem(entry), entry.node), true)
-
-function Base.show(io::IO, entry::MemoryDirEntry)
-    print(io, "MemoryDirEntry(")
-    show(io, FilePath(filesystem(entry), joinpath(entry).path))
-    print(io, ')')
-end
-
-function entries(fs::MemoryFilesystem, node::Node, dir::Union{MemoryFilepath, RelativePath{MemoryFileHandle, PosixPath}})
+function listed(fs::MemoryFilesystem, node::Node)
     @lock fs.lock begin
         isdirectory(live(node)) || return
-        [MemoryDirEntry(child, name, dir) for (name, child) in members(node)]
+        MemoryFileHandle(fs, node, true) => [name => child.inode.mode & S_IFMT for (name, child) in members(node)]
     end
 end
 
-children(fs::MemoryFilesystem, path::PosixPath) = entries(fs, locate(fs, path), FilePath(fs, path))
-children(hdl::MemoryFileHandle, path::PosixPath) = entries(hdl.fs, locate(hdl, path), RelativePath(hdl, path))
-children(hdl::MemoryFileHandle) = (checkopen(hdl); entries(hdl.fs, hdl.node, RelativePath(hdl, PosixPath(pseudoself(PosixPath)))))
-children(entry::MemoryDirEntry) = entries(filesystem(entry), resolve(filesystem(entry), entry.node), joinpath(entry))
+children(base::MemoryBase, path::PosixPath) = listed(first(origin(base, path)), locate(base, path))
 
 # Stat
 
-function statnode(fs::MemoryFilesystem, node::Node, desc::String)
-    @lock fs.lock begin
-        (; number, content, mode, mtime, ctime, links) = live(node).inode
-        size = if content isa Blocks length(content) elseif content isa PosixPath ncodeunits(String(content)) else sizeof(UInt) * length(content) end
-        Base.Filesystem.StatStruct(desc, UInt(1), number, UInt(mode), links, UInt(0), UInt(0), UInt(0),
-                                   Int64(size), Int64(512), Int64(cld(size, 512)), mtime, ctime, Int32(0))
-    end
+# Requires `fs.lock` to be held
+function statnode(node::Node, desc::String)
+    (; number, content, mode, mtime, ctime, links) = live(node).inode
+    size = if content isa Blocks length(content) elseif content isa PosixPath ncodeunits(String(content)) else sizeof(UInt) * length(content) end
+    Base.Filesystem.StatStruct(desc, UInt(1), number, UInt(mode), links, UInt(0), UInt(0), UInt(0),
+                               Int64(size), Int64(512), Int64(cld(size, 512)), mtime, ctime, Int32(0))
 end
 
 # The `stat` of what `path` leads to from `base`, through a final symbolic link when `followlink` is set
@@ -331,35 +300,13 @@ function statpath(base::MemoryBase, path::PosixPath, followlink::Bool)
     orabsent(desc) do
         @lock fs.lock begin
             node = reach(fs, start, path, followlink)
-            if isnothing(node) absent(desc) else statnode(fs, node, desc) end
+            if isnothing(node) absent(desc) else statnode(node, desc) end
         end
     end
 end
 
-Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); statnode(hdl.fs, hdl.node, "<MemoryFileHandle>"))
+Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); @lock hdl.fs.lock statnode(hdl.node, "<MemoryFileHandle>"))
 Base.stat(base::MemoryBase, path::PosixPath) = statpath(base, path, true)
-Base.stat(entry::MemoryDirEntry) = statnode(filesystem(entry), resolve(filesystem(entry), entry.node), "<MemoryDirEntry>")
-Base.lstat(entry::MemoryDirEntry) = statnode(filesystem(entry), entry.node, "<MemoryDirEntry>")
-Base.islink(entry::MemoryDirEntry) = entry.node.inode.content isa PosixPath
-listedkind(entry::MemoryDirEntry) = entry.node.inode.mode & S_IFMT
-
-# What an inode is, it is for as long as it lasts, so an entry tells its kind without a `stat`, and only a link is followed to
-for (f, Content) in ((:isdir, Dict{String, Node}), (:isfile, Blocks))
-    @eval function Base.$f(entry::MemoryDirEntry)
-        islink(entry) || return entry.node.inode.content isa $Content
-        target = @lock filesystem(entry).lock follow(filesystem(entry), entry.node)
-        !isnothing(target) && target.inode.content isa $Content
-    end
-end
-
-for f in (:isfifo, :ischardev, :isblockdev, :issocket, :filemode, :filesize, :mtime, :ctime)
-    @eval (Base.$f)(entry::MemoryDirEntry) = ($f)(stat(entry))
-end
-
-# There are no users, so access is the owner's
-for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
-    @eval Base.$f(entry::MemoryDirEntry) = !iszero(uperm(stat(entry)) & $bit)
-end
 
 # File content
 
@@ -459,9 +406,6 @@ function openio(fs::MemoryFilesystem, node::Node, opts::NamedTuple, created::Boo
 end
 
 Base.open(hdl::MemoryFileHandle; kwargs...) = (checkopen(hdl); openio(hdl.fs, hdl.node, openoptions(; kwargs...)))
-Base.open(entry::MemoryDirEntry; kwargs...) =
-    openio(filesystem(entry), resolve(filesystem(entry), entry.node), openoptions(; kwargs...))
-
 function Base.open(base::MemoryBase, path::PosixPath; mode::Integer = 0o664, exclusive::Bool = false, kwargs...)
     (fs, start), opts = origin(base, path), openoptions(; kwargs...)
     @lock fs.lock begin
@@ -570,7 +514,19 @@ utime(hdl::MemoryFileHandle, atime::Real, mtime::Real) = (checkopen(hdl); settim
 
 # Links
 
-Base.lstat(base::MemoryBase, path::PosixPath) = statpath(base, path, false)
+Base.lstat(fs::MemoryFilesystem, path::PosixPath) = statpath(fs, path, false)
+
+# One name beneath a handle, unfollowed, is in the directory of that handle and nowhere else
+function Base.lstat(hdl::MemoryFileHandle, path::PosixPath)
+    isname(path) || return statpath(hdl, path, false)
+    checkopen(hdl)
+    name = String(path)
+    @lock hdl.fs.lock begin
+        isdirectory(hdl.node) || return statpath(hdl, path, false)
+        node = get(members(hdl.node), name, nothing)
+        if isnothing(node) absent(name) else statnode(node, name) end
+    end
+end
 
 function Base.symlink(target::PosixPath, base::MemoryBase, path::PosixPath)
     fs, start = origin(base, path)

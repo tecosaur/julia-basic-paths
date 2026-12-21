@@ -58,7 +58,7 @@ function record!(store::ObjectStore, path::ActualPath)
     if islink(st)
         TreeEntry(basename(path), S_IFLNK | 0o777, keep!(store.blobs, Vector{UInt8}(String(readlink(path)))))
     elseif isdir(st)
-        entries = sort!([record!(store, joinpath(path, typeof(path.path)(String(basename(child))))) for child in children(path)]; by = entry -> entry.name)
+        entries = sort!([record!(store, joinpath(child)) for child in children(path)]; by = entry -> entry.name)
         TreeEntry(basename(path), S_IFDIR | 0o755, keep!(store.trees, entries))
     else
         TreeEntry(basename(path), S_IFREG | if iszero(filemode(st) & 0o100) 0o644 else 0o755 end, keep!(store.blobs, read(path)))
@@ -135,9 +135,10 @@ function Base.readlink(hdl::ObjectHandle)
     PosixPath(String(copy(hdl.fs.store.blobs[hdl.id])))
 end
 
-function children(hdl::ObjectHandle)
+function children(base::SnapshotBase, path::PosixPath)
+    hdl = handle(base, path)
     isdir(hdl) || return
-    [RelativePath(hdl, PosixPath(entry.name)) for entry in hdl.fs.store.trees[hdl.id]]
+    hdl => [entry.name => entry.mode & S_IFMT for entry in hdl.fs.store.trees[hdl.id]]
 end
 
 Base.stat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path)), String(path))
@@ -149,4 +150,3 @@ function Base.open(base::SnapshotBase, path::PosixPath; kwargs...)
     open(handle(base, path))
 end
 
-children(base::SnapshotBase, path::PosixPath) = children(handle(base, path))

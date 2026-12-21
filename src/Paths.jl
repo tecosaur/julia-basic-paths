@@ -4,7 +4,7 @@ export root, isabsolute # `parents` and `basename` are already in `Base`
 
 export @p_str, Path, PosixPath, WindowsPath, handle, AbstractFileHandle, mapreducepath
 
-public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, FilePath, RelativePath, PathHandle
+public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, FilePath, RelativePath, PathHandle, Entry
 
 public filesystem, pathtype, children, copyfile, utime # the interface functions that are not from `Base`
 
@@ -25,6 +25,7 @@ include("plainpath.jl")
 include("genericpath.jl")
 include("platformpaths.jl")
 include("filepath.jl")
+include("entry.jl")
 
 include("filesystems/system/local.jl")
 include("filesystems/memory.jl")

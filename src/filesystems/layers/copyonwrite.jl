@@ -108,7 +108,7 @@ function Base.rm(fs::CopyOnWriteFilesystem, path::PlainPath; recursive::Bool = f
     reached = locate(fs, path, false)
     resolved = reached.path
     isnothing(parent(resolved)) && failed("rm", path, Libc.EBUSY)
-    recursive || isempty(mergednames(fs, reached)) || failed("rm", path, Libc.ENOTEMPTY)
+    recursive || isempty(merged(fs, reached)) || failed("rm", path, Libc.ENOTEMPTY)
     remains = beneath(fs, reached)
     present(fs.delta, resolved) && removetree(fs.delta, resolved)
     remains && (raise(fs, parent(resolved)); touch(fs.delta, whiteout(resolved)))
