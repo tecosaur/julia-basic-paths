@@ -1171,6 +1171,8 @@ end
     mktempdir() do dir
         write(joinpath(dir, "below.txt"), "below")
         symlink("below.txt", joinpath(dir, "link"))
+        mkdir(joinpath(dir, "sub"))
+        write(joinpath(dir, "sub", "deep.txt"), "deep")
         jail = Paths.JailedFilesystem(parse(Paths.LocalFilepath, dir))
         memory = Paths.MemoryFilesystem()
         write(Paths.MemoryFilepath(memory, "/above.txt"), "above")
@@ -1178,9 +1180,19 @@ end
             @test ispath(@inferred stat(fs, P("/below.txt")))
             @test islink(@inferred lstat(fs, P("/link")))
             @test (@inferred readlink(fs, P("/link"))) == P("below.txt")
-            @test sort(map(String ∘ basename, Paths.children(fs, P("/")))) == ["above.txt", "below.txt", "link"]
-            @test (@inferred Paths.canonical(fs, P("/link"), true)) == P("/below.txt")
+            @test sort(map(String ∘ basename, Paths.children(fs, P("/")))) == ["above.txt", "below.txt", "link", "sub"]
+            @test (@inferred Paths.canonical(fs, P("/link"), true)).path == P("/below.txt")
             @test read(open(fs, P("/link")), String) == "below"
+            listed = Dict(basename(entry) => entry for entry in Paths.children(fs, P("/")))
+            @test parent(listed["link"]) == Paths.root(fs) && joinpath(listed["link"]) == Paths.FilePath(fs, P("/link"))
+            @test joinpath(listed["sub"], P("deep.txt")) == Paths.FilePath(fs, P("/sub/deep.txt"))
+            @test islink(listed["link"]) && isfile(listed["link"]) && !islink(listed["below.txt"]) && isdir(listed["sub"])
+            @test filesize(listed["link"]) == filesize(listed["below.txt"]) == 5 && islink(lstat(listed["link"]))
+            @test read(open(listed["link"]), String) == "below" && read(handle(listed["above.txt"]), String) == "above"
+            @test isnothing(Paths.children(listed["below.txt"]))
+            @test only(map(entry -> (basename(entry), filesize(entry)), Paths.children(listed["sub"]))) == ("deep.txt", 4)
+            @test mapreducepath(_ -> 0, filesize, +, Paths.root(fs)) == 19
+            @test sprint(show, listed["sub"]) == "UnionEntry($(repr(Paths.FilePath(fs, P("/sub")))))"
         end
         close(jail)
     end
