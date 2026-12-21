@@ -56,7 +56,7 @@ A handle to what `path` leads to from `from` within `jail`, through every
 symbolic link on the way, the last included.
 """
 function descend(jail::JailedFilesystem{F, H, P}, from::H, path::P, hops::Int = 0) where {F, H, P}
-    hops > MAX_SYMLINK_HOPS && throw(SystemError("resolve", Libc.ELOOP))
+    hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
     start, names = if isabsolute(path) jail.root else from end, components(path)
     isempty(names) && return duplicate(jail, start)
     direct = shortcut(openinroot, jail, start, path, true)
@@ -87,7 +87,7 @@ A handle to the directory within `jail` that holds what `path` names from
 The name is `nothing` where `path` itself can only be a directory.
 """
 function slot(jail::JailedFilesystem{F, H, P}, from::H, path::P, follow::Bool, hops::Int = 0) where {F, H, P}
-    hops > MAX_SYMLINK_HOPS && throw(SystemError("resolve", Libc.ELOOP))
+    hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
     names = components(path)
     (isempty(names) || last(names) == pseudoparent(P)) && return descend(jail, from, path, hops), nothing
     dir, name = descend(jail, from, parent(path), hops), P(last(names))
@@ -103,7 +103,7 @@ end
 function placed(f::Fn, base::JailBase, path::AbstractPath; follow::Bool = false) where {Fn}
     dir, name = slot(filesystem(base), origin(base), path, follow)
     try
-        isnothing(name) && throw(SystemError(string(path), Libc.EBUSY))
+        isnothing(name) && failed("resolve", path, Libc.EBUSY)
         f(dir, name)
     finally
         close(dir)

@@ -108,7 +108,7 @@ function canonical(fs::UnionFilesystem, path::PlainPath, follow::Bool)
 end
 
 function canonical(fs::UnionFilesystem, from::Reached{P}, path::P, follow::Bool, hops::Int) where {P <: PlainPath}
-    hops > MAX_SYMLINK_HOPS && throw(SystemError(string(path), Libc.ELOOP))
+    hops > MAX_SYMLINK_HOPS && failed("resolve", path, Libc.ELOOP)
     here, rooted, count = if isabsolute(path) Reached(fs, something(root(path))) else from end, isabsolute(path), length(path)
     for (place, name) in enumerate(path)
         (rooted && isone(place) || name == pseudoself(P)) && continue
@@ -118,14 +118,14 @@ function canonical(fs::UnionFilesystem, from::Reached{P}, path::P, follow::Bool,
         end
         next, final = Reached(fs, here.below, here.path, name), place == count
         here = if iszero(next.holder)
-            final || throw(SystemError(string(path), Libc.ENOENT))
+            final || failed("resolve", path, Libc.ENOENT)
             next
         elseif islink(next.st) && (follow || !final)
             canonical(fs, here, convert(P, member(readlink, fs, next.holder, next.path)), true, hops + 1)
         elseif isdir(next.st) || final
             next
         else
-            throw(SystemError(string(path), Libc.ENOTDIR))
+            failed("resolve", path, Libc.ENOTDIR)
         end
     end
     here
@@ -134,7 +134,7 @@ end
 # Where `path` leads within `fs`, which holds it
 function locate(fs::UnionFilesystem, path::PlainPath, follow::Bool = true)
     reached = canonical(fs, path, follow)
-    ispath(reached.st) || throw(SystemError(string(path), Libc.ENOENT))
+    ispath(reached.st) || failed("resolve", path, Libc.ENOENT)
     reached
 end
 

@@ -107,8 +107,8 @@ typegroup
     It is a tree of [`Node`](@ref)s from its `root`, each naming an
     [`Inode`](@ref). All operations take the filesystem's lock.
 
-    Filesystem errors are raised as `SystemError`s carrying the POSIX `errno` the
-    operation would produce on a local filesystem.
+    A failure is the `FilesystemError` or `SystemError` that the operation
+    would give on a local filesystem, with the same `errno`.
     """
     mutable struct MemoryFilesystem <: AbstractFilesystem{MemoryFileHandle}
         const root::Node
@@ -199,13 +199,13 @@ end
 Walk `path` from `node`, following symbolic links in all but the final
 component, and return the node reached or `nothing` if a component is missing.
 
-Requires `fs.lock` to be held. Throws a `SystemError` for `ENOTDIR` and `ELOOP`.
+Requires `fs.lock` to be held. Fails with `ENOTDIR` and `ELOOP`.
 """
 function lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0)
     for segment in path
         dir = follow(fs, node, hops)
         isnothing(dir) && return
-        isdirectory(dir) || throw(SystemError("lookup", Libc.ENOTDIR))
+        isdirectory(dir) || failed("lookup", path, Libc.ENOTDIR)
         node = if segment == "/"
             fs.root
         elseif segment == pseudoparent(PosixPath)
@@ -224,7 +224,7 @@ function follow(fs::MemoryFilesystem, node::Node, hops::Int = 0)
     while true
         target = node.inode.content
         target isa PosixPath || return node
-        hops < MAX_SYMLINK_HOPS || throw(SystemError("lookup", Libc.ELOOP))
+        hops < MAX_SYMLINK_HOPS || failed("lookup", "", Libc.ELOOP)
         node = lookup(fs, node.parent, target, hops += 1)
         isnothing(node) && return
     end
@@ -238,14 +238,14 @@ function reach(fs::MemoryFilesystem, start::Node, path::PlainPath, followlink::B
     if followlink follow(fs, node) else node end
 end
 
-function existing(node::Union{Node, Nothing})
-    isnothing(node) && throw(SystemError("lookup", Libc.ENOENT))
+function existing(node::Union{Node, Nothing}, path = "")
+    isnothing(node) && failed("lookup", path, Libc.ENOENT)
     node
 end
 
 # A handle or entry outlives its node when that is removed
 function live(node::Node)
-    node.live || throw(SystemError("lookup", ESTALE))
+    node.live || failed("lookup", "", ESTALE)
     node
 end
 
@@ -264,11 +264,11 @@ origin(hdl::MemoryFileHandle, ::PosixPath) = (checkopen(hdl); (hdl.fs, hdl.node)
     locate(base::MemoryBase, path::PosixPath, [followlink::Bool = true]) -> Node
 
 The node that `path` leads to from `base`, through a final symbolic link when
-`followlink` is set. Throws a `SystemError` (`ENOENT`) if there is none.
+`followlink` is set. Throws a `MissingPath` if there is none.
 """
 function locate(base::MemoryBase, path::PosixPath, followlink::Bool = true)
     fs, start = origin(base, path)
-    @lock fs.lock existing(reach(fs, start, path, followlink))
+    @lock fs.lock existing(reach(fs, start, path, followlink), path)
 end
 
 handle(base::MemoryBase, path::PosixPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
@@ -448,10 +448,10 @@ function openio(fs::MemoryFilesystem, node::Node, opts::NamedTuple, created::Boo
     @lock fs.lock begin
         inode = live(node).inode
         content = inode.content
-        content isa Dict && throw(SystemError("open", Libc.EISDIR))
-        content isa Blocks || throw(SystemError("open", Libc.ELOOP)) # a symbolic link, unfollowed
+        content isa Dict && failed("open", "", Libc.EISDIR)
+        content isa Blocks || failed("open", "", Libc.ELOOP) # a symbolic link, unfollowed
         allowed = created || (!opts.read || !iszero(inode.mode & 0o400)) && (!modifies(opts) || !iszero(inode.mode & 0o200))
-        allowed || throw(SystemError("open", Libc.EACCES))
+        allowed || failed("open", "", Libc.EACCES)
         opts.truncate && (resize!(content, 0); modified!(inode))
         content.streams += 1
         MemoryFileIO(fs, inode, content, opts.read, opts.write, opts.append, 0, true)
@@ -466,9 +466,9 @@ function Base.open(base::MemoryBase, path::PosixPath; mode::Integer = 0o664, exc
     (fs, start), opts = origin(base, path), openoptions(; kwargs...)
     @lock fs.lock begin
         found = reach(fs, start, path)
-        isnothing(found) || !exclusive || throw(SystemError("open", Libc.EEXIST))
+        isnothing(found) || !exclusive || failed("open", path, Libc.EEXIST)
         isnothing(found) || return openio(fs, found, opts)
-        opts.create || throw(SystemError("open", Libc.ENOENT))
+        opts.create || failed("open", path, Libc.ENOENT)
         openio(fs, newfile!(fs, start, path, mode), opts, true)
     end
 end
@@ -508,9 +508,9 @@ removetree(base::MemoryBase, path::PosixPath) = rm(base, path; recursive = true)
 function Base.rm(base::MemoryBase, path::PosixPath; recursive::Bool = false)
     fs, start = origin(base, path)
     @lock fs.lock begin
-        node = existing(lookup(fs, start, path))
-        node === fs.root && throw(SystemError("rm", Libc.EBUSY))
-        isdirectory(node) && !recursive && !isempty(members(node)) && throw(SystemError("rm", Libc.ENOTEMPTY))
+        node = existing(lookup(fs, start, path), path)
+        node === fs.root && failed("rm", path, Libc.EBUSY)
+        isdirectory(node) && !recursive && !isempty(members(node)) && failed("rm", path, Libc.ENOTEMPTY)
         detach!(node)
         drop!(node)
     end
@@ -519,25 +519,25 @@ end
 
 function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath; replace::Bool = true)
     (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
-    fs === tofs || throw(SystemError("rename", Libc.EXDEV))
+    fs === tofs || failed("rename", path, Libc.EXDEV)
     @lock fs.lock begin
-        node = existing(lookup(fs, start, path))
-        node === fs.root && throw(SystemError("rename", Libc.EBUSY))
+        node = existing(lookup(fs, start, path), path)
+        node === fs.root && failed("rename", path, Libc.EBUSY)
         todir, toname = slot(fs, tostart, topath)
         ancestor = todir
         while ancestor !== node && ancestor !== fs.root
             ancestor = ancestor.parent
         end
-        ancestor === node && throw(SystemError("rename", Libc.EINVAL)) # a directory cannot move beneath itself
+        ancestor === node && failed("rename", path, Libc.EINVAL) # a directory cannot move beneath itself
         replaced = get(members(todir), toname, nothing)
         if !isnothing(replaced)
-            replace || throw(SystemError("rename", Libc.EEXIST))
+            replace || failed("rename", topath, Libc.EEXIST)
             replaced === node && return
             if isdirectory(replaced)
-                isdirectory(node) || throw(SystemError("rename", Libc.EISDIR))
-                isempty(members(replaced)) || throw(SystemError("rename", Libc.ENOTEMPTY))
+                isdirectory(node) || failed("rename", topath, Libc.EISDIR)
+                isempty(members(replaced)) || failed("rename", topath, Libc.ENOTEMPTY)
             elseif isdirectory(node)
-                throw(SystemError("rename", Libc.ENOTDIR))
+                failed("rename", topath, Libc.ENOTDIR)
             end
             detach!(replaced)
             drop!(replaced)
@@ -583,16 +583,16 @@ Base.readlink(hdl::MemoryFileHandle) = (checkopen(hdl); linktarget(hdl.fs, hdl.n
 
 function linktarget(fs::MemoryFilesystem, node::Node)
     target = @lock fs.lock live(node).inode.content
-    target isa PosixPath || throw(SystemError("readlink", Libc.EINVAL))
+    target isa PosixPath || failed("readlink", "", Libc.EINVAL)
     target
 end
 
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
     (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
-    fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))
+    fs === tofs || failed("hardlink", "", Libc.EXDEV)
     @lock fs.lock begin
-        (; inode) = existing(lookup(fs, start, path))
-        inode.content isa Blocks || throw(SystemError("hardlink", Libc.EPERM))
+        (; inode) = existing(lookup(fs, start, path), path)
+        inode.content isa Blocks || failed("hardlink", "", Libc.EPERM)
         link!(fs, tostart, topath, inode)
         inode.links += 1
     end
@@ -604,16 +604,16 @@ end
 # The directory and the name within it that `path` denotes from `start`
 function slot(fs::MemoryFilesystem, start::Node, path::PosixPath)
     dirpath, name = parent(path), basename(path)
-    (isnothing(dirpath) || isnothing(name) || name == pseudoself(PosixPath)) && throw(SystemError("create", Libc.EEXIST))
-    dir = existing(reach(fs, start, dirpath))
-    isdirectory(dir) || throw(SystemError("create", Libc.ENOTDIR))
+    (isnothing(dirpath) || isnothing(name) || name == pseudoself(PosixPath)) && failed("create", path, Libc.EEXIST)
+    dir = existing(reach(fs, start, dirpath), dirpath)
+    isdirectory(dir) || failed("create", path, Libc.ENOTDIR)
     dir, String(name)
 end
 
 # Enter `inode` at `path` from `start`, whose directory must exist and hold nothing of that name
 function link!(fs::MemoryFilesystem, start::Node, path::PosixPath, inode::Inode)
     dir, name = slot(fs, start, path)
-    haskey(members(dir), name) && throw(SystemError("create", Libc.EEXIST))
+    haskey(members(dir), name) && failed("create", path, Libc.EEXIST)
     dir.inode.mtime = time()
     members(dir)[name] = Node(inode, name, dir)
 end

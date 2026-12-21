@@ -120,7 +120,7 @@ function member(archive::TarArchive, path::PosixPath)
     name = memberkey(String(path))
     found = get(archive.members, name, nothing)
     isnothing(found) || return found
-    haskey(archive.listing, name) || throw(SystemError(String(path), Libc.ENOENT))
+    haskey(archive.listing, name) || failed("resolve", path, Libc.ENOENT)
     DIRECTORY
 end
 
@@ -143,7 +143,7 @@ end
 
 function Base.open(archive::TarArchive, path::PosixPath; kwargs...)
     found = member(archive, path)
-    isdir(found) && throw(SystemError(String(path), Libc.EISDIR))
+    isdir(found) && failed("resolve", path, Libc.EISDIR)
     IOBuffer(@lock archive.lock (seek(archive.io, found.offset); read(archive.io, found.size)))
 end
 

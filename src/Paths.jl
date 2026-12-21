@@ -8,6 +8,8 @@ public AbstractResolvable, AbstractHandle, AbstractPath, AbstractFilesystem, Fil
 
 public filesystem, pathtype, children, copyfile, utime # the interface functions that are not from `Base`
 
+public FilesystemError, MissingPath, ExistingPath, UnsupportedOperation, PermissionDenied
+
 public ReadOnlyFilesystem, JailedFilesystem, MergedFilesystem, CopyOnWriteFilesystem, OverlayFilesystem, FilteredFilesystem,
     CachedFilesystem
 

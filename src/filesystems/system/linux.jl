@@ -112,7 +112,7 @@ function openinroot(root::LocalFileHandle, path::String, follow::Bool)
     fd = rootedfd(root, path, pathflags(follow))
     fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), pathflags(follow), true))
     err = Libc.errno()
-    unrooted(err) || throw(SystemError("openat2", err, path))
+    unrooted(err) || failed("open", path, err)
     nothing
 end
 
@@ -122,14 +122,14 @@ function statinroot(root::LocalFileHandle, path::String, follow::Bool)
     if fd < 0
         err = Libc.errno()
         err in (Libc.ENOENT, Libc.ENOTDIR) && return absent(path, err)
-        unrooted(err) || throw(SystemError("openat2", err, path))
+        unrooted(err) || failed("stat", path, err)
         return
     end
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstat(fd::Cint, statbuf::Ref{StatForm})::Int32
-    failure = Libc.errno()
+    errno = Libc.errno()
     @ccall close(fd::Cint)::Cint
-    err < 0 && throw(SystemError("fstat", failure, path))
+    err < 0 && failed("stat", path, errno)
     statinterpret(path, statbuf[], err)
 end
 
@@ -139,7 +139,7 @@ function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mo
     fd = rootedfd(root, path, flags, if iszero(flags & JL_O_CREAT) 0 else mode end) # the kernel refuses a mode where nothing is made
     if fd < 0
         err = Libc.errno()
-        unrooted(err) || throw(SystemError("openat2", err, path))
+        unrooted(err) || failed("open", path, err)
         return
     end
     io = fdio(path, fd % Int32, true)

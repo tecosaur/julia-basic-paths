@@ -106,7 +106,7 @@ const ERRNOS = Dict{UInt32, Int32}(
     4390 => Libc.EINVAL,   # ERROR_NOT_A_REPARSE_POINT
 )
 
-failed(operation::String, code::Integer = Libc.GetLastError()) = throw(SystemError(operation, get(ERRNOS, code, Libc.EIO)))
+failed(operation::String, code::Integer = Libc.GetLastError()) = throw(failure(operation, "", get(ERRNOS, code, Libc.EIO)))
 
 """
     ntpath(path::AbstractString) -> String
@@ -510,7 +510,7 @@ function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     if !ntsuccess(status)
         errno = get(ERRNOS, doserror(status), Libc.EIO)
-        errno in (Libc.ENOENT, Libc.ENOTDIR) || throw(SystemError("NtCreateFile", errno))
+        errno in (Libc.ENOENT, Libc.ENOTDIR) || throw(failure("stat", "", errno))
         return absent(desc, errno)
     end
     hdl = LocalFileHandle(fd, access, true)

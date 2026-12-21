@@ -65,7 +65,7 @@ function handlepath(fd::RawFD)
     info = zeros(UInt8, KINFO_FILE_SIZE)
     GC.@preserve info begin
         unsafe_store!(Ptr{Cint}(pointer(info)), KINFO_FILE_SIZE) # `kf_structsize`, which the caller must set
-        (@ccall gc_safe = true fcntl(fd::RawFD, F_KINFO::Cint; info::Ptr{UInt8})::Cint) < 0 && throw(SystemError("fcntl"))
+        (@ccall gc_safe = true fcntl(fd::RawFD, F_KINFO::Cint; info::Ptr{UInt8})::Cint) < 0 && failed("locate", "")
         unsafe_string(pointer(info, KINFO_PATH_OFFSET + 1))
     end
 end

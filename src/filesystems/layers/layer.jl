@@ -63,7 +63,7 @@ Base.symlink(target::PlainPath, base::LayerBase, path::AbstractPath) = symlink(t
 
 for f in (:rename, :hardlink)
     @eval function Base.$f(base::LayerBase, path::AbstractPath, tobase::LayerBase, topath::AbstractPath; kwargs...)
-        filesystem(base) === filesystem(tobase) || throw(SystemError($(string(f)), Libc.EXDEV))
+        filesystem(base) === filesystem(tobase) || failed($(string(f)), path, Libc.EXDEV)
         Base.$f(inner(base), path, inner(tobase), topath; kwargs...)
     end
 end

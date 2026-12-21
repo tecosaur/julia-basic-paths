@@ -17,7 +17,7 @@ Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
 function openat(dirfd::RawFD, name, flags::Integer)
     fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
-    reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
+    reinterpret(Int32, fd) < 0 && failed("open", name)
     finalizer(close, LocalFileHandle(fd, flags, true))
 end
 
@@ -35,7 +35,7 @@ handle(base::LocalBase, path::PosixPath; read::Bool = false, write::Bool = false
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
-    (@ccall close(hdl.fd::RawFD)::Cint) < 0 && throw(SystemError("close"))
+    (@ccall close(hdl.fd::RawFD)::Cint) < 0 && failed("close", "")
     nothing
 end
 
@@ -43,7 +43,7 @@ function reopen(hdl::LocalFileHandle, flags::Integer)
     isopen(hdl) || return hdl # Downstream methods should check for open-ness
     hdl.flags == flags && return hdl
     newfd = reopenfd(hdl.fd, flags)
-    reinterpret(Int32, newfd) < 0 && throw(SystemError("open"))
+    reinterpret(Int32, newfd) < 0 && failed("open", "")
     LocalFileHandle(newfd, flags, true)
 end
 
@@ -99,7 +99,7 @@ end
 function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
     flags = openflags(; kwargs...) | JL_O_CLOEXEC
     fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
-    reinterpret(Int32, fd) < 0 && throw(SystemError("openat"))
+    reinterpret(Int32, fd) < 0 && failed("open", name)
     io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
     io
@@ -131,7 +131,7 @@ function Base.stat(hdl::LocalFileHandle)
     checkopen(hdl)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
-    err < 0 && throw(SystemError("fstat"))
+    err < 0 && failed("stat", "")
     statinterpret("<LocalFileHandle>", statbuf[], err)
 end
 
@@ -139,7 +139,7 @@ function statat(dirfd::RawFD, name, flags::Integer, desc::String)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
     if err < 0
-        Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || throw(SystemError("fstatat"))
+        Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || failed("stat", desc)
         return absent(desc, Libc.errno())
     end
     statinterpret(desc, statbuf[], err)
@@ -219,7 +219,7 @@ function release(reader::DirReader, pool::Bool)
     isopen(reader) || return
     reader.open = false
     pool && @lock DIRENT_BUFFERS_LOCK push!(DIRENT_BUFFERS, reader.buf)
-    closestream(reader.stream) < 0 && throw(SystemError("close"))
+    closestream(reader.stream) < 0 && failed("close", reader.dir)
 end
 
 """
@@ -261,7 +261,7 @@ end
 function opendir(dirfd::RawFD, name, dir::Union{LocalFilepath, LocalRelpath})
     fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd, dir)
-    Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || throw(SystemError("openat"))
+    Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || failed("list", name)
     nothing
 end
 
@@ -274,7 +274,7 @@ children(entry::DirEntry) = opendir(target(entry)..., joinpath(entry))
 function Base.iterate(reader::DirReader)
     isopen(reader) || throw(ArgumentError("Directory reader is closed; call `children` again to re-read the directory"))
     if !iszero(reader.len) # until it is first filled, a reader is still at the start
-        rewind(reader.stream) < 0 && throw(SystemError("rewind"))
+        rewind(reader.stream) < 0 && failed("list", reader.dir)
         reader.pos, reader.len = 0, 0
     end
     iterate(reader, nothing)
@@ -289,7 +289,7 @@ function Base.iterate(reader::DirReader, ::Nothing)
             if n <= 0
                 err = Libc.errno()
                 close(reader)
-                n < 0 && throw(SystemError("readdir", err))
+                n < 0 && failed("list", reader.dir, err)
                 return
             end
             reader.pos, reader.len = 0, n
@@ -342,7 +342,6 @@ Base.lstat(entry::DirEntry) = statat(target(entry)..., AT_SYMLINK_NOFOLLOW, "<Di
 
 # Mutation
 
-failed(operation::String, name) = throw(SystemError(operation, Libc.errno(), String(name)))
 checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name); nothing)
 
 Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) =
@@ -432,7 +431,7 @@ Base.hardlink(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::Posix
 
 function accessat(dirfd::RawFD, name, mode::Integer, flags::Integer)
     ret = @ccall gc_safe = true faccessat(dirfd::RawFD, name::Ptr{UInt8}, mode::Cint, flags::Cint)::Int32
-    ret ∉ (0, -1) && throw(SystemError("faccessat"))
+    ret ∉ (0, -1) && failed("access", name)
     iszero(ret)
 end
 

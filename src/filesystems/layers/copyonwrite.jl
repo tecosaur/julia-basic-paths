@@ -42,7 +42,7 @@ Base.isreadonly(fs::CopyOnWriteFilesystem) = isreadonly(fs.delta)
 
 function raise(fs::CopyOnWriteFilesystem, dir::PlainPath)
     present(fs.delta, dir) && return
-    isempty(canonical(fs, dir, false).below) && throw(SystemError(string(dir), Libc.ENOENT))
+    isempty(canonical(fs, dir, false).below) && failed("mkdir", dir, Libc.ENOENT)
     raise(fs, parent(dir))
     mkdir(fs.delta, dir)
 end
@@ -76,14 +76,14 @@ beneath(fs::CopyOnWriteFilesystem, reached::Reached) = BASE in reached.above && 
 function Base.open(fs::CopyOnWriteFilesystem, path::PlainPath; exclusive::Bool = false, kwargs...)
     opts, reached = openoptions(; kwargs...), canonical(fs, path, true)
     if !modifies(opts)
-        ispath(reached.st) || throw(SystemError(string(path), Libc.ENOENT))
+        ispath(reached.st) || failed("open", path, Libc.ENOENT)
         return member((held, at) -> open(held, at; kwargs...), fs, reached.holder, reached.path)
     end
     if !ispath(reached.st)
-        opts.create || throw(SystemError(string(path), Libc.ENOENT))
+        opts.create || failed("open", path, Libc.ENOENT)
         vacant(fs, reached.path)
     else
-        exclusive && throw(SystemError(string(path), Libc.EEXIST))
+        exclusive && failed("open", path, Libc.EEXIST)
         copyup(fs, reached)
     end
     open(fs.delta, reached.path; kwargs...)
@@ -91,7 +91,7 @@ end
 
 function Base.mkdir(fs::CopyOnWriteFilesystem, path::P; kwargs...) where {P <: PlainPath}
     reached = canonical(fs, path, false)
-    ispath(reached.st) && throw(SystemError(string(path), Libc.EEXIST))
+    ispath(reached.st) && failed("mkdir", path, Libc.EEXIST)
     removed = vacant(fs, reached.path)
     mkdir(fs.delta, reached.path; kwargs...)
     removed && touch(fs.delta, joinpath(reached.path, P(OPAQUE)))
@@ -107,8 +107,8 @@ end
 function Base.rm(fs::CopyOnWriteFilesystem, path::PlainPath; recursive::Bool = false)
     reached = locate(fs, path, false)
     resolved = reached.path
-    isnothing(parent(resolved)) && throw(SystemError(string(path), Libc.EBUSY))
-    recursive || isempty(mergednames(fs, reached)) || throw(SystemError(string(path), Libc.ENOTEMPTY))
+    isnothing(parent(resolved)) && failed("rm", path, Libc.EBUSY)
+    recursive || isempty(mergednames(fs, reached)) || failed("rm", path, Libc.ENOTEMPTY)
     remains = beneath(fs, reached)
     present(fs.delta, resolved) && removetree(fs.delta, resolved)
     remains && (raise(fs, parent(resolved)); touch(fs.delta, whiteout(resolved)))
@@ -116,12 +116,12 @@ function Base.rm(fs::CopyOnWriteFilesystem, path::PlainPath; recursive::Bool = f
 end
 
 function Base.rename(fs::CopyOnWriteFilesystem, path::PlainPath, tofs::CopyOnWriteFilesystem, topath::PlainPath; replace::Bool = true)
-    fs === tofs || throw(SystemError("rename", Libc.EXDEV))
+    fs === tofs || failed("rename", "", Libc.EXDEV)
     from, to = locate(fs, path, false), canonical(fs, topath, false)
-    (isnothing(parent(from.path)) || isnothing(parent(to.path))) && throw(SystemError("rename", Libc.EBUSY))
-    replace || !ispath(to.st) || throw(SystemError(string(topath), Libc.EEXIST))
+    (isnothing(parent(from.path)) || isnothing(parent(to.path))) && failed("rename", "", Libc.EBUSY)
+    replace || !ispath(to.st) || failed("rename", topath, Libc.EEXIST)
     remains = beneath(fs, from)
-    isdir(from.st) && remains && throw(SystemError("rename", Libc.EXDEV))
+    isdir(from.st) && remains && failed("rename", "", Libc.EXDEV)
     copyup(fs, from)
     vacant(fs, to.path)
     Base.rename(fs.delta, from.path, fs.delta, to.path)
@@ -143,15 +143,15 @@ end
 
 function Base.symlink(target::PlainPath, fs::CopyOnWriteFilesystem, path::PlainPath)
     reached = canonical(fs, path, false)
-    ispath(reached.st) && throw(SystemError(string(path), Libc.EEXIST))
+    ispath(reached.st) && failed("symlink", path, Libc.EEXIST)
     vacant(fs, reached.path)
     symlink(target, fs.delta, reached.path)
 end
 
 function Base.hardlink(fs::CopyOnWriteFilesystem, path::PlainPath, tofs::CopyOnWriteFilesystem, topath::PlainPath)
-    fs === tofs || throw(SystemError("hardlink", Libc.EXDEV))
+    fs === tofs || failed("hardlink", "", Libc.EXDEV)
     from, to = locate(fs, path, false), canonical(fs, topath, false)
-    ispath(to.st) && throw(SystemError(string(topath), Libc.EEXIST))
+    ispath(to.st) && failed("hardlink", topath, Libc.EEXIST)
     copyup(fs, from)
     vacant(fs, to.path)
     hardlink(fs.delta, from.path, fs.delta, to.path)

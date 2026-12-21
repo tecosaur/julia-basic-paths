@@ -89,17 +89,17 @@ The objects passed through in resolving `path` from the last of `from`, each
 with its mode, the last being what `path` leads to.
 """
 function descend(fs::SnapshotFilesystem, from::Vector{Tuple{UInt64, UInt16}}, path::PosixPath, follow::Bool, hops::Int = 0)
-    hops > MAX_SYMLINK_HOPS && throw(SystemError(String(path), Libc.ELOOP))
+    hops > MAX_SYMLINK_HOPS && failed("resolve", path, Libc.ELOOP)
     passed, names = if isabsolute(path) trail(fs) else copy(from) end, components(path)
     for (index, name) in enumerate(names)
         if name == pseudoparent(PosixPath)
-            length(passed) > 1 || first(first(passed)) == fs.root || throw(SystemError(String(path), Libc.EXDEV))
+            length(passed) > 1 || first(first(passed)) == fs.root || failed("resolve", path, Libc.EXDEV)
             length(passed) > 1 && pop!(passed)
             continue
         end
-        entries = get(() -> throw(SystemError(String(path), Libc.ENOTDIR)), fs.store.trees, first(last(passed)))
+        entries = get(() -> failed("resolve", path, Libc.ENOTDIR), fs.store.trees, first(last(passed)))
         found = findfirst(entry -> entry.name == name, entries)
-        isnothing(found) && throw(SystemError(String(path), Libc.ENOENT))
+        isnothing(found) && failed("resolve", path, Libc.ENOENT)
         entry = entries[found]
         if entry.mode & 0o170000 == S_IFLNK && (follow || index < length(names))
             passed = descend(fs, passed, PosixPath(String(copy(fs.store.blobs[entry.id]))), true, hops + 1)
@@ -125,13 +125,13 @@ Base.isdir(hdl::ObjectHandle) = hdl.mode & 0o170000 == S_IFDIR
 Base.islink(hdl::ObjectHandle) = hdl.mode & 0o170000 == S_IFLNK
 
 function Base.open(hdl::ObjectHandle; kwargs...)
-    isdir(hdl) && throw(SystemError("open", Libc.EISDIR))
-    islink(hdl) && throw(SystemError("open", Libc.ELOOP))
+    isdir(hdl) && failed("open", "", Libc.EISDIR)
+    islink(hdl) && failed("open", "", Libc.ELOOP)
     IOBuffer(hdl.fs.store.blobs[hdl.id])
 end
 
 function Base.readlink(hdl::ObjectHandle)
-    islink(hdl) || throw(SystemError("readlink", Libc.EINVAL))
+    islink(hdl) || failed("readlink", "", Libc.EINVAL)
     PosixPath(String(copy(hdl.fs.store.blobs[hdl.id])))
 end
 

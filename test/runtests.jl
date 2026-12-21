@@ -155,6 +155,42 @@ POSIX && @testset "a handle is not passed on to a command" begin
     end
 end
 
+@testset "how an operation fails" begin
+    memory = Paths.MemoryFilesystem()
+    filesystems = Any[Paths.root(memory), Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))]
+    POSIX && push!(filesystems, parse(Paths.LocalFilepath, mktempdir()), Paths.root(Paths.JailedFilesystem(parse(Paths.LocalFilepath, mktempdir()))))
+    thrown(f) = try f(); nothing catch err; err end
+    for dir in filesystems
+        mkdir(p"$dir/sub"); write(p"$dir/sub/file", "x")
+        for f in (() -> read(p"$dir/nope"), () -> readdir(p"$dir/nope/x"), () -> rm(p"$dir/nope"), () -> mkdir(p"$dir/nope/x"),
+                  () -> filesize(p"$dir/nope"), () -> Base.rename(p"$dir/nope", p"$dir/y"), () -> read(p"$dir/sub/file/x"))
+            err = thrown(f)
+            @test err isa Paths.MissingPath && err isa Paths.FilesystemError && err.errnum in (Libc.ENOENT, Libc.ENOTDIR)
+            @test occursin("nope", err.path) || endswith(err.path, "x")
+        end
+        for f in (() -> mkdir(p"$dir/sub"), () -> open(p"$dir/sub/file"; write = true, create = true, exclusive = true),
+                  () -> Base.rename(p"$dir/sub/file", p"$dir/sub"; replace = false))
+            err = thrown(f)
+            @test err isa Paths.ExistingPath && err.errnum == Libc.EEXIST
+        end
+        notempty = thrown(() -> rm(p"$dir/sub"))
+        @test notempty isa SystemError && notempty.errnum == Libc.ENOTEMPTY && occursin("sub", sprint(showerror, notempty))
+        @test !ispath(p"$dir/nope") && !ispath(stat(p"$dir/sub/file/x"))
+    end
+    readonly = Paths.root(Paths.ReadOnlyFilesystem(memory))
+    refused = thrown(() -> write(p"$readonly/new", "x"))
+    @test refused isa Paths.UnsupportedOperation && refused.errnum == Libc.EROFS && refused.operation == "open" && refused.path == "/new"
+    @test thrown(() -> symlink(P("x"), p"$(Paths.root(Paths.MergedFilesystem(memory)))/link")) isa Paths.UnsupportedOperation
+    chmod(p"$(Paths.root(memory))/sub/file", 0o000)
+    denied = thrown(() -> read(p"$(Paths.root(memory))/sub/file"))
+    @test denied isa Paths.PermissionDenied && denied.errnum == Libc.EACCES
+    @test sprint(showerror, Paths.MissingPath("open", P("/a/b"))) == "MissingPath: open \"/a/b\": $(Libc.strerror(Libc.ENOENT))"
+    @test sprint(showerror, Paths.ExistingPath("mkdir", "")) == "ExistingPath: mkdir: $(Libc.strerror(Libc.EEXIST))"
+    @test Paths.MissingPath("open", "/a").errnum == Libc.ENOENT && Paths.UnsupportedOperation("rm", "/a").errnum == Libc.EOPNOTSUPP
+    @test Paths.failure("rm", "/a", Libc.ENOTDIR) == Paths.MissingPath("rm", "/a", Libc.ENOTDIR)
+    @test Paths.failure("rm", "/a", Libc.EXDEV) isa SystemError && Paths.failure("rm", P("/a"), Libc.EPERM) isa Paths.PermissionDenied
+end
+
 @testset "where a filesystem is mounted" begin
     mem = Paths.root(Paths.MemoryFilesystem())
     mkdir(p"$mem/dir")
@@ -557,7 +593,7 @@ if POSIX
             readable = handle(located("a.txt"); read = true)
             @test read(readable, String) == "x"
             @test read(handle(h, P("a.txt"); read = true), String) == "x"
-            @test_throws SystemError handle(located("nope"))
+            @test_throws Paths.MissingPath handle(located("nope"))
             close(readable)
             GC.gc()
             @test openfds() == before
@@ -884,7 +920,7 @@ end
     @test islink(M("/dangling")) && !ispath(M("/dangling")) && !isfile(M("/dangling"))
     @test !ispath(M("/nope")) && !isdir(M("/nope")) && !isfile(M("/nope")) && !islink(M("/nope"))
     @test !isdir(M("/d/f/beneath-a-file"))
-    @test_throws SystemError filesize(M("/nope"))
+    @test_throws Paths.MissingPath filesize(M("/nope"))
     dir = handle(M("/d"))
     @test isfile(Paths.RelativePath(dir, P("f"))) && !ispath(Paths.RelativePath(dir, P("g")))
     close(dir)
@@ -1476,7 +1512,7 @@ end
         @test collect(eachline(file)) == readlines(file) == ["to be", "or not"] && countlines(file) == 2 && readline(file) == "to be"
         @test readlines(file; keep = true) == ["to be\n", "or not\n"] && first(eachline(file; keep = true)) == "to be\n"
     end
-    @test_throws SystemError eachline(p"$mem/missing")
+    @test_throws Paths.MissingPath eachline(p"$mem/missing")
     mktempdir() do tmp
         local dir = parse(Paths.LocalFilepath, tmp)
         write(p"$dir/poem", "to be\nor not\n")

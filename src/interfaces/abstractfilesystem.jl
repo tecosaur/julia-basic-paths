@@ -52,8 +52,11 @@ or a handle to a directory within it (resolving the relative `path` from there).
 A [`FilePath`](@ref) (a filesystem and a path) and a [`RelativePath`](@ref) (a
 handle and a path) gain every operation from these, each with a single call.
 
-An operation that a filesystem does not implement throws a `SystemError`:
-`EROFS` if the filesystem [`isreadonly`](@ref), and `EOPNOTSUPP` otherwise.
+An operation that a filesystem does not implement throws an
+[`UnsupportedOperation`](@ref): `EROFS` if the filesystem [`isreadonly`](@ref),
+and `EOPNOTSUPP` otherwise. A filesystem reports its own failures with
+[`MissingPath`](@ref), [`ExistingPath`](@ref) and [`PermissionDenied`](@ref),
+and any other with a `SystemError` of the `errno` that fits.
 
 ### Reading
 
@@ -201,10 +204,69 @@ absent(desc::AbstractString, errno::Integer = Libc.ENOENT) =
     Base.Filesystem.StatStruct(desc, UInt(0), UInt(0), UInt(0), 0, UInt(0), UInt(0), UInt(0), Int64(0), Int64(0), Int64(0), 0.0, 0.0,
                                if errno == Libc.ENOTDIR Base.UV_ENOTDIR else Base.UV_ENOENT end)
 
+# Errors
+
+"""
+    FilesystemError <: Exception
+
+Abstract type of the ways an operation on a path fails that callers act on:
+[`MissingPath`](@ref), [`ExistingPath`](@ref), [`UnsupportedOperation`](@ref)
+and [`PermissionDenied`](@ref). Any other failure is a `SystemError`.
+
+Each has the `operation` that failed, the `path` it was asked of, as text, and
+the `errnum` that the system gave or would have given.
+"""
+abstract type FilesystemError <: Exception end
+
+for (name, errnos, what) in ((:MissingPath, (:ENOENT, :ENOTDIR), "The path leads nowhere: nothing has that name, or a component of it is not a directory."),
+                             (:ExistingPath, (:EEXIST,), "Something is already at the path, where the operation would make something new."),
+                             (:UnsupportedOperation, (:EOPNOTSUPP, :EROFS), "The filesystem does not do the operation, or is read-only."),
+                             (:PermissionDenied, (:EACCES, :EPERM), "The operation is not permitted of the path."))
+    @eval begin
+        @doc $("""
+            $name(operation, path, [errnum = $(first(errnos))]) <: FilesystemError
+
+        $what The `errnum` is $(join(map(errno -> "`$errno`", errnos), " or ")).
+        """)
+        struct $name <: FilesystemError
+            operation::String
+            path::String
+            errnum::Int32
+        end
+        $name(operation::AbstractString, path, errnum::Integer = Libc.$(first(errnos))) = $name(String(operation), string(path), Int32(errnum))
+        errnos(::Type{$name}) = $(Expr(:tuple, map(errno -> :(Libc.$errno), errnos)...))
+    end
+end
+
+function Base.showerror(io::IO, err::FilesystemError)
+    print(io, nameof(typeof(err)), ": ", err.operation)
+    isempty(err.path) || print(io, ' ', repr(err.path))
+    print(io, ": ", Libc.strerror(err.errnum))
+end
+
+# Either kind of failure of a filesystem operation, each of which has an `errnum`
+const SystemFailure = Union{SystemError, FilesystemError}
+
+"""
+    failure(operation, path, [errnum = Libc.errno()]) -> Exception
+
+The exception for `operation` on `path` having failed with `errnum`: the
+[`FilesystemError`](@ref) that the number is of, or else a `SystemError`.
+"""
+function failure(operation::AbstractString, path, errnum::Integer = Libc.errno())
+    for Kind in (MissingPath, ExistingPath, UnsupportedOperation, PermissionDenied)
+        errnum in errnos(Kind) && return Kind(operation, path, errnum)
+    end
+    at = string(path)
+    SystemError(if isempty(at) String(operation) else string(operation, ' ', repr(at)) end, errnum)
+end
+
+failed(operation::AbstractString, path, errnum::Integer = Libc.errno()) = throw(failure(operation, path, errnum))
+
 # The `stat` of something that is there, or the error that its absence is
 function present(st::Base.Filesystem.StatStruct)
     ispath(st) && return st
-    throw(SystemError(string(st.desc), if st.ioerrno == Base.UV_ENOTDIR Libc.ENOTDIR else Libc.ENOENT end))
+    failed("stat", st.desc, if st.ioerrno == Base.UV_ENOTDIR Libc.ENOTDIR else Libc.ENOENT end)
 end
 
 # What `f` gives, or the `stat` of nothing, for a filesystem that learns as an error that `desc` leads nowhere
@@ -212,7 +274,7 @@ function orabsent(f, desc::AbstractString)
     try
         f()
     catch err
-        err isa SystemError || rethrow()
+        err isa SystemFailure || rethrow()
         err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
         absent(desc, err.errnum)
     end
@@ -237,7 +299,7 @@ Base.isreadonly(::AbstractFilesystem) = false
 const ESTALE = @static if isdefined(Libc, :ESTALE) Libc.ESTALE else Int32(116) end
 
 unsupported(operation::String, base::FilesystemBase, path) =
-    throw(SystemError(operation, if isreadonly(filesystem(base)) Libc.EROFS else Libc.EOPNOTSUPP end, string(path)))
+    throw(UnsupportedOperation(operation, path, if isreadonly(filesystem(base)) Libc.EROFS else Libc.EOPNOTSUPP end))
 
 # Reading
 
@@ -300,7 +362,7 @@ function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0
     try
         mkdir(base, path; mode)
     catch err # made by another in the meantime
-        err isa SystemError && err.errnum == Libc.EEXIST && isdir(stat(base, path)) || rethrow()
+        err isa ExistingPath && isdir(stat(base, path)) || rethrow()
     end
     nothing
 end
