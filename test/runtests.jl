@@ -70,6 +70,21 @@ end
     @test String(WindowsPath("C:/x")) == "C:\\x" && String(WindowsPath("//server/share/x")) == "\\\\server\\share\\x"
 end
 
+@testset "an invalid segment is returned, not thrown" begin
+    invalid(P, segment, multipart...) = Paths.validate_path(Paths.InvalidSegment{PosixPath}, P, segment, multipart...)
+    for P in (PosixPath, WindowsPath)
+        @test isnothing(invalid(P, "name", false))
+        @test invalid(P, "", false) isa Paths.InvalidSegment{PosixPath}
+        @test invalid(P, "..", false) isa Paths.InvalidSegment{PosixPath}
+        @test isnothing(invalid(P, "a/b"))
+    end
+    for segment in ("CON", "name.", "a<b", "a\\b")
+        @test invalid(WindowsPath, segment, false) isa Paths.InvalidSegment{PosixPath}
+        @test_throws Paths.InvalidSegment{WindowsPath} Paths.validate_path(WindowsPath, segment, false)
+    end
+    @test isnothing(invalid(WindowsPath, "a\\b"))
+end
+
 @testset "broadcasting treats a path as a scalar" begin
     p = P("/a/b")
     @test (identity.(p)) === p

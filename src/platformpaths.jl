@@ -48,11 +48,8 @@ Returns `segment` when it is valid, or throws an `InvalidSegment{P}` describing 
 """
 function validate_path(::Type{T}, segment::AbstractString, multipart::Bool = true) where {T <: PlainPath}
     err = validate_path(InvalidSegment{T}, T, segment, multipart)
-    if !isnothing(err)
-        throw(err)
-    else
-        segment
-    end
+    isnothing(err) || throw(err)
+    segment
 end
 
 # Posix
@@ -90,23 +87,24 @@ Base.parse(::Type{PosixPath}, path::AbstractString) = PosixPath(path)
 
 # Windows
 
-Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{WindowsPath}, segment::AbstractString, multipart::Bool = false) where {T <: PlainPath}
-    posix_err = validate_path(InvalidSegment{WindowsPath}, PosixPath, segment, multipart)
-    isnothing(posix_err) || throw(posix_err) # Since Windows rules are a superset of Posix rules
-    if segment in ("CON", "PRN", "AUX", "NUL",
-                   "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-                   "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9")
-        throw(InvalidSegment{T}(segment, :reserved))
+const WINDOWS_RESERVED = ("CON", "PRN", "AUX", "NUL",
+                          "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                          "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9")
+const WINDOWS_FORBIDDEN = ('<', '>', ':', '"', '|', '?', '*')
+
+Base.@assume_effects :foldable function validate_path(::Type{InvalidSegment{T}}, ::Type{WindowsPath}, segment::AbstractString,
+                                                      multipart::Bool = true) where {T <: PlainPath}
+    err = validate_path(InvalidSegment{T}, PosixPath, segment, multipart) # the rules of Windows include those of POSIX
+    isnothing(err) || return err
+    forbidden = findfirst(in(WINDOWS_FORBIDDEN), segment)
+    if segment in WINDOWS_RESERVED
+        InvalidSegment{T}(segment, :reserved)
     elseif endswith(segment, '.') || endswith(segment, ' ')
-        throw(InvalidSegment{T}(segment, :suffix, last(segment)))
-    end
-    for char in ('<', '>', ':', '"', '|', '?', '*')
-        if char in segment
-            throw(InvalidSegment{T}(segment, :char, char))
-        end
-    end
-    if '\\' in segment && !multipart
-        throw(InvalidSegment{T}(segment, :separator, '\\'))
+        InvalidSegment{T}(segment, :suffix, last(segment))
+    elseif !isnothing(forbidden)
+        InvalidSegment{T}(segment, :char, segment[forbidden])
+    elseif !multipart && '\\' in segment
+        InvalidSegment{T}(segment, :separator, '\\')
     end
 end
 
