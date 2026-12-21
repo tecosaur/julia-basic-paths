@@ -138,37 +138,28 @@ string is accepted as the operating system would read it, while a join that
 escapes its base is more likely a mistake.
 """
 Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, b::GenericPlainPath{P}) where {P}
-    sep, parentseg = separatorbyte(P), pseudoparent(P)
-    plen, blen = ncodeunits(parentseg), ncodeunits(b.data)
-    nparents, bstart = 0, 1
-    while bstart + plen - 1 <= blen && Base.raw_substring(b.data, bstart, plen) == parentseg &&
-          (bstart + plen > blen || codeunit(b.data, bstart + plen) == sep)
-        nparents += 1
-        bstart += plen + 1
-    end
-    aend = ncodeunits(a.data)
+    sep = separatorbyte(P)
+    nparents, bstart = leadingparents(b)
+    kept = last(leadingparents(a)) - 2 # the end of the leading `..` segments of `a`, which a `..` in `b` cannot cancel
+    aend, extra = ncodeunits(a.data), 0
     for _ in 1:nparents
-        if aend > a.rootsep
-            aend = something(findprev(==(sep), codeunits(a.data), aend), 1) - 1
+        if aend > max(a.rootsep, kept)
+            aend = max(something(findprev(==(sep), codeunits(a.data), aend), 1) - 1, kept)
         elseif iszero(a.rootsep)
-            aend -= 1
+            extra += 1
         else
             throw(InsufficientParents(a, nparents))
         end
     end
-    tail = SubString(b.data, bstart, blen)
-    cdata = if aend >= 0
-        head = SubString(a.data, 1, max(aend, a.rootsep))
-        if isempty(head) && isempty(tail)
-            pseudoself(P)
-        elseif isempty(head) || isempty(tail) || endswith(head, separator(P))
-            concat(head, tail)
-        else
-            concat(head, sep, tail)
-        end
+    head, tail = SubString(a.data, 1, max(aend, a.rootsep)), SubString(b.data, bstart)
+    ups = join(Iterators.repeated(pseudoparent(P), extra), separator(P))
+    body = if isempty(ups) tail elseif isempty(tail) ups else concat(ups, sep, tail) end
+    cdata = if isempty(head) && isempty(body)
+        pseudoself(P)
+    elseif isempty(head) || isempty(body) || endswith(head, separator(P))
+        concat(head, body)
     else
-        parents = join(Iterators.repeated(parentseg, -aend), separator(P))
-        if isempty(tail) parents else concat(parents, sep, tail) end
+        concat(head, sep, body)
     end
     lastsep = if b.lastsep >= bstart
         b.lastsep + ncodeunits(cdata) - ncodeunits(b.data)
@@ -178,6 +169,18 @@ Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, 
         something(findlast(==(sep), codeunits(cdata)), 0)
     end
     GenericPlainPath{P}(cdata, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
+end
+
+# How many `..` segments `path` begins with, and the index of the byte after them and their separators
+function leadingparents(path::GenericPlainPath{P}) where {P}
+    (; data), sep, up = path, separatorbyte(P), pseudoparent(P)
+    count, start, len = 0, 1, ncodeunits(up)
+    while start + len - 1 <= ncodeunits(data) && Base.raw_substring(data, start, len) == up &&
+          (start + len > ncodeunits(data) || codeunit(data, start + len) == sep)
+        count += 1
+        start += len + 1
+    end
+    count, start
 end
 
 # Several at once, with one allocation unless one of them is a pseudo-segment or begins with one

@@ -31,6 +31,16 @@ openfds() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
         @test parent(joined) == parent(P(String(joined)))
         @test basename(joined) == basename(P(String(joined)))
     end
+    # A leading `..` in the first path cannot be cancelled by a `..` in the second
+    for (a, b, joined) in [("..", "..", "../.."), ("..", "../c", "../../c"), ("../a", "../..", "../.."), ("../..", "../b/c", "../../../b/c"),
+                           ("../a", "../b", "../b"), ("../a/b", "../../../c", "../../c")]
+        @test joinpath(P(a), P(b)) == P(joined) && Paths.genericpath(joinpath(P(a), P(b))).lastsep == Paths.genericpath(P(joined)).lastsep
+    end
+    relative() = P(join(rand(("a", "bc", ".."), rand(1:5)), '/'))
+    for _ in 1:500
+        a, b = relative(), relative()
+        @test joinpath(a, b) == P(String(a) * "/" * String(b))
+    end
 end
 
 @testset "segment-wise prefix and suffix" begin
