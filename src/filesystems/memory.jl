@@ -1,4 +1,3 @@
-using Base.Filesystem: S_IFMT, S_IFDIR, S_IFREG, S_IFLNK
 
 const MAX_SYMLINK_HOPS = 40 # Linux's limit
 

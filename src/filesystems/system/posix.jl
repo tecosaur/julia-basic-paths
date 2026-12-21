@@ -1,4 +1,4 @@
-using Base.Filesystem: JL_O_RDONLY, JL_O_WRONLY, JL_O_RDWR, JL_O_CREAT, JL_O_EXCL, JL_O_APPEND, JL_O_TRUNC, JL_O_DIRECTORY, JL_O_CLOEXEC, JL_O_NOFOLLOW
+const O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
 # and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handlelink`, `handleaccess`, `kernelcopy`,
@@ -16,7 +16,7 @@ end
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
 function openat(dirfd::RawFD, name, flags::Integer)
-    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
+    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("open", name)
     finalizer(close, LocalFileHandle(fd, flags, true))
 end
@@ -27,7 +27,7 @@ dirfd(::LocalFilesystem) = RawFD(AT_FDCWD)
 dirfd(hdl::LocalFileHandle) = (checkopen(hdl); hdl.fd)
 
 accessflags(read::Bool, write::Bool) =
-    if read && write JL_O_RDWR elseif write JL_O_WRONLY elseif read JL_O_RDONLY else O_PATH end
+    if read && write O_RDWR elseif write O_WRONLY elseif read O_RDONLY else O_PATH end
 
 handle(base::LocalBase, path::PosixPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
     openat(dirfd(base), path, accessflags(read, write) | if follow 0 else O_LINK end)
@@ -72,16 +72,16 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
                      exclusive :: Bool = false)
     opts = Base.open_flags(; read, write, create, truncate, append)
     flags = if opts.read && (opts.write || opts.append)
-        JL_O_RDWR
+        O_RDWR
     elseif opts.write
-        JL_O_WRONLY
+        O_WRONLY
     else
-        JL_O_RDONLY
+        O_RDONLY
     end
-    opts.create && (flags |= JL_O_CREAT)
-    exclusive && (flags |= JL_O_EXCL)
-    opts.append && (flags |= JL_O_APPEND)
-    opts.truncate && (flags |= JL_O_TRUNC)
+    opts.create && (flags |= O_CREAT)
+    exclusive && (flags |= O_EXCL)
+    opts.append && (flags |= O_APPEND)
+    opts.truncate && (flags |= O_TRUNC)
     flags
 end
 
@@ -97,7 +97,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
 end
 
 function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
-    flags = openflags(; kwargs...) | JL_O_CLOEXEC
+    flags = openflags(; kwargs...) | O_CLOEXEC
     fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("open", name)
     io = fdio(label, reinterpret(Int32, fd), true)
@@ -157,7 +157,7 @@ end
 
 # Directory iterator
 
-const DIRECTORY_FLAGS = JL_O_RDONLY | JL_O_DIRECTORY | JL_O_CLOEXEC
+const DIRECTORY_FLAGS = O_RDONLY | O_DIRECTORY | O_CLOEXEC
 
 const DIRENT_BUFFER_BYTES = 32768
 const DIRENT_BUFFERS = Memory{UInt8}[]

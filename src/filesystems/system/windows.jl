@@ -5,7 +5,6 @@
 # xref: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
 
 using Base.Libc: WindowsRawSocket
-using Base.Filesystem: S_IFDIR, S_IFREG, S_IFLNK
 
 # Win32 constants
 

@@ -3,7 +3,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 """
 module FUSE
 
-using Base.Filesystem: S_IFMT, S_IFREG
+using ..Paths: S_IFMT, S_IFREG
 using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, PosixStat, root, handle, children, utime, ESTALE
 
 const FUSE_MAJOR = 7

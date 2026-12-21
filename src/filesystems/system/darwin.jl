@@ -7,7 +7,9 @@ const AT_FDCWD = -2
 const AT_SYMLINK_NOFOLLOW = 0x0020
 const AT_REMOVEDIR = 0x0080
 const F_DUPFD_CLOEXEC = 67
-const O_PATH = JL_O_RDONLY
+const O_APPEND, O_NOFOLLOW, O_CREAT, O_TRUNC, O_EXCL = 0x0008, 0x0100, 0x0200, 0x0400, 0x0800
+const O_DIRECTORY, O_CLOEXEC = 0x00100000, 0x01000000
+const O_PATH = O_RDONLY
 const O_LINK = 0x00200000 # `O_SYMLINK`: `O_NOFOLLOW` would refuse a symbolic link, where this opens it
 
 const StatForm = @NamedTuple{
@@ -77,12 +79,12 @@ end
 function reopenfd(fd::RawFD, flags::Integer)
     held = stat(fd)
     islink(held) && return (Libc.errno(Libc.ELOOP); RawFD(-1))
-    newfd = @ccall gc_safe = true open(handlepath(fd)::Cstring, (flags | JL_O_NOFOLLOW | JL_O_CLOEXEC)::Cint)::RawFD
+    newfd = @ccall gc_safe = true open(handlepath(fd)::Cstring, (flags | O_NOFOLLOW | O_CLOEXEC)::Cint)::RawFD
     if reinterpret(Int32, newfd) >= 0
         samefile(held, stat(newfd)) && return newfd
         @ccall close(newfd::RawFD)::Cint
     end
-    flags == JL_O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
+    flags == O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
     shared = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
     @ccall gc_safe = true lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
     shared

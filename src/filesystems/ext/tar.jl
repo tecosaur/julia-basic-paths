@@ -1,4 +1,3 @@
-using Base.Filesystem: S_IFDIR, S_IFREG, S_IFLNK
 
 struct TarMember
     mode::UInt16

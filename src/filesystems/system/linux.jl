@@ -2,7 +2,14 @@ const AT_FDCWD = -100
 const AT_SYMLINK_NOFOLLOW = 0x100
 const AT_REMOVEDIR = 0x200
 const AT_EMPTY_PATH = 0x1000
-const O_LINK = JL_O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
+const O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_CLOEXEC = 0o100, 0o200, 0o1000, 0o2000, 0o2000000
+# These two have other values on ARM and PowerPC than everywhere else
+@static if Sys.ARCH in (:aarch64, :arm, :armv7l, :armv6l, :powerpc64le, :ppc64le)
+    const O_DIRECTORY, O_NOFOLLOW = 0o40000, 0o100000
+else
+    const O_DIRECTORY, O_NOFOLLOW = 0o200000, 0o400000
+end
+const O_LINK = O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
 const O_PATH = 0x00200000
 
 @static if Sys.ARCH === :x86_64
@@ -67,7 +74,7 @@ closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 procpath(fd::RawFD) = string("/proc/self/fd/", reinterpret(Int32, fd))
 
-reopenfd(fd::RawFD, flags::Integer) = @ccall gc_safe = true open(procpath(fd)::Cstring, (flags | JL_O_CLOEXEC)::Cint)::RawFD
+reopenfd(fd::RawFD, flags::Integer) = @ccall gc_safe = true open(procpath(fd)::Cstring, (flags | O_CLOEXEC)::Cint)::RawFD
 handlepath(fd::RawFD) = readlink(procpath(fd))
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
 handlelink(fd::RawFD) = readlinkat(fd, "")
@@ -93,7 +100,7 @@ end
 
 # A descriptor for what `path` leads to with `root` as its root, opened with `flags`
 function rootedfd(root::LocalFileHandle, path::String, flags::Integer, mode::Integer = 0)
-    how = Ref(OpenHow(flags | JL_O_CLOEXEC, mode, RESOLVE_IN_ROOT))
+    how = Ref(OpenHow(flags | O_CLOEXEC, mode, RESOLVE_IN_ROOT))
     @ccall gc_safe = true syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
 end
 
@@ -136,7 +143,7 @@ end
 function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mode::Integer = 0o666, kwargs...)
     OPENAT2_AVAILABLE[] || return
     flags = openflags(; kwargs...)
-    fd = rootedfd(root, path, flags, if iszero(flags & JL_O_CREAT) 0 else mode end) # the kernel refuses a mode where nothing is made
+    fd = rootedfd(root, path, flags, if iszero(flags & O_CREAT) 0 else mode end) # the kernel refuses a mode where nothing is made
     if fd < 0
         err = Libc.errno()
         unrooted(err) || failed("open", path, err)

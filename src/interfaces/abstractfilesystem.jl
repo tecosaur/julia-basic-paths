@@ -1,4 +1,6 @@
-using Base.Filesystem: S_IFMT, S_IFDIR, S_IFREG, S_IFLNK, S_IFIFO, S_IFSOCK, S_IFCHR, S_IFBLK
+# The kinds of file, as the bits of a POSIX mode
+const S_IFMT, S_IFIFO, S_IFCHR, S_IFDIR = 0o170000, 0o010000, 0o020000, 0o040000
+const S_IFBLK, S_IFREG, S_IFLNK, S_IFSOCK = 0o060000, 0o100000, 0o120000, 0o140000
 
 """
     AbstractFilesystem{H}

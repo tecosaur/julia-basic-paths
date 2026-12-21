@@ -3,7 +3,9 @@ const AT_FDCWD = -100
 const AT_SYMLINK_NOFOLLOW = 0x0200
 const AT_REMOVEDIR = 0x0800
 const AT_EMPTY_PATH = 0x4000
-const O_LINK = JL_O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
+const O_APPEND, O_NOFOLLOW, O_CREAT, O_TRUNC, O_EXCL = 0x0008, 0x0100, 0x0200, 0x0400, 0x0800
+const O_DIRECTORY, O_CLOEXEC = 0x00020000, 0x00100000
+const O_LINK = O_NOFOLLOW # with `O_PATH`, opens a symbolic link itself
 const O_PATH = 0x00400000
 const O_EMPTY_PATH = 0x02000000
 
@@ -49,7 +51,7 @@ closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 # Asked to open a symbolic link itself, FreeBSD answers EMLINK where the others answer ELOOP
 function reopenfd(fd::RawFD, flags::Integer)
-    newfd = @ccall gc_safe = true openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | JL_O_CLOEXEC)::Cint; 0::Cint)::RawFD
+    newfd = @ccall gc_safe = true openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, newfd) < 0 && Libc.errno() == Libc.EMLINK && Libc.errno(Libc.ELOOP)
     newfd
 end
