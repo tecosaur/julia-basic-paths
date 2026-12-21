@@ -134,7 +134,7 @@ end
 handle(base::JailBase, path::AbstractPath; follow::Bool = true, kwargs...) = LayerHandle(filesystem(base), within(base, path; follow))
 
 statwithin(base::JailBase, path::AbstractPath, follow::Bool) =
-    @something shortcut(statinroot, filesystem(base), origin(base), path, follow) orabsent(() -> resolved(stat, base, path; follow), string(path))
+    @something shortcut(statinroot, filesystem(base), origin(base), path, follow) orabsent(() -> resolved(stat, base, path; follow))
 
 Base.stat(base::JailBase, path::AbstractPath) = statwithin(base, path, true)
 function Base.open(base::JailBase, path::AbstractPath; kwargs...)

@@ -109,43 +109,27 @@ Base.open(base::LocalBase, path::PosixPath; kwargs...) = openio(dirfd(base), pat
 
 # Stat
 
-function statinterpret(desc::Union{String, RawFD}, si::StatForm, err::Int32)
-    Base.Filesystem.StatStruct(
-        desc,
-        UInt(si.dev),
-        UInt(si.ino),
-        UInt(si.mode),
-        Int(si.nlink),
-        UInt(si.uid),
-        UInt(si.gid),
-        UInt(si.rdev),
-        Int64(si.size),
-        Int64(si.blksize),
-        Int64(si.blocks),
-        muladd(si.mnsecs, 1e-9, si.msecs),
-        muladd(si.cnsecs, 1e-9, si.csecs),
-        Int32(err))
-end
+statinterpret(si::StatForm) =
+    PosixStat(si.dev, si.ino, si.mode, si.nlink, si.uid, si.gid, si.rdev, si.size, si.blksize, si.blocks,
+              muladd(si.mnsecs, 1e-9, si.msecs), muladd(si.cnsecs, 1e-9, si.csecs))
 
 function Base.stat(hdl::LocalFileHandle)
     checkopen(hdl)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
     err < 0 && failed("stat", "")
-    statinterpret("<LocalFileHandle>", statbuf[], err)
+    statinterpret(statbuf[])
 end
 
-function statat(dirfd::RawFD, name, flags::Integer, desc::String)
+function statat(dirfd::RawFD, name, flags::Integer)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstatat(dirfd::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
-    if err < 0
-        Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || failed("stat", desc)
-        return absent(desc, Libc.errno())
-    end
-    statinterpret(desc, statbuf[], err)
+    err < 0 || return statinterpret(statbuf[])
+    Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || failed("stat", name)
+    absent()
 end
 
-Base.stat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, 0, String(path))
+Base.stat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, 0)
 
 Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
 
@@ -334,7 +318,7 @@ end
 
 # Links
 
-Base.lstat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW, String(path))
+Base.lstat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW)
 
 Base.symlink(target::PosixPath, base::LocalBase, path::PosixPath) =
     checked("symlink", path, @ccall gc_safe = true symlinkat(target::Ptr{UInt8}, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)

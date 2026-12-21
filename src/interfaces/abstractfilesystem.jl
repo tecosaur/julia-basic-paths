@@ -64,7 +64,7 @@ and any other with a `SystemError` of the `errno` that fits.
 
 ```julia
 handle(base, path; read, write, follow) :: AbstractFileHandle
-stat(base, path)                :: Status
+stat(base, path)                :: AbstractStatus
 open(base, path; lock, read)    :: IO
 children(base, path)            :: Union{Nothing, Pair{<:AbstractFileHandle}}
 ```
@@ -75,16 +75,16 @@ is a name, or `name => kind` where the listing tells what kind of thing it is,
 as the type bits of a mode (`S_IFDIR` and the like). `children(path)` makes an
 [`Entry`](@ref) of each.
 
-A `Status` is a `StatStruct` of Base's or an [`AbstractStatus`](@ref), such as
-a [`FileStatus`](@ref). `stat` of a path that leads nowhere is not an error:
-as in Base, it gives a status that is not `ispath`, as [`absent`](@ref) or
-`FileStatus(:absent)` makes.
+`stat` gives an [`AbstractStatus`](@ref): a [`PosixStat`](@ref) where the
+filesystem keeps the record of a POSIX one, or a [`FileStatus`](@ref). `stat`
+of a path that leads nowhere is not an error: it gives a status that is not
+`ispath`, as [`absent`](@ref) or `FileStatus(:absent)` makes.
 
 along with the operations on a handle itself:
 
 ```julia
 filesystem(::AbstractFileHandle) :: AbstractFilesystem
-stat(::AbstractFileHandle)       :: Status
+stat(::AbstractFileHandle)       :: AbstractStatus
 open(::AbstractFileHandle; lock) :: IO
 ```
 
@@ -147,7 +147,7 @@ each also of a handle itself, as `chmod(handle, mode)`.
 ### Links
 
 ```julia
-lstat(base, path) :: Status # of a symbolic link, not its target
+lstat(base, path) :: AbstractStatus # of a symbolic link, not its target
 symlink(target, base, path)
 readlink(base, path) :: typeof(target)
 hardlink(base, path, tobase, topath)
@@ -216,12 +216,11 @@ tests of kind (`isdir`, `isfile`, `islink` and the rest), `ispath` and the
 permissions come from the mode. `ctime(st)` is `mtime(st)` unless it is given,
 and [`fileid(st)`](@ref) is `nothing`.
 
-Base's `StatStruct`, which the local filesystem gives, answers all of these as
-well. [`FileStatus`](@ref) is a status of the kind, size and time alone.
+[`PosixStat`](@ref) is the full record of a POSIX filesystem, which the local
+filesystem gives. [`FileStatus`](@ref) is a status of the kind, size and time
+alone.
 """
 abstract type AbstractStatus end
-
-const Status = Union{Base.Filesystem.StatStruct, AbstractStatus}
 
 Base.ispath(st::AbstractStatus) = !iszero(filemode(st) & S_IFMT)
 Base.ctime(st::AbstractStatus) = mtime(st)
@@ -239,6 +238,13 @@ for (f, bit) in ((:issetuid, 0o4000), (:issetgid, 0o2000), (:issticky, 0o1000))
     @eval Base.$f(st::AbstractStatus) = !iszero(filemode(st) & $bit)
 end
 
+function Base.show(io::IO, st::AbstractStatus)
+    kind = if !ispath(st) "absent" elseif isfile(st) "file" elseif isdir(st) "directory" elseif islink(st) "link" else "special" end
+    print(io, nameof(typeof(st)), '(', kind)
+    ispath(st) && print(io, ", ", filesize(st), " bytes, mode 0o", string(filemode(st) & 0o7777; base = 8, pad = 3))
+    print(io, ')')
+end
+
 """
     fileid(st) -> Union{Nothing, Tuple{UInt, UInt}}
 
@@ -246,7 +252,8 @@ What tells the file that `st` is of from every other: its device and inode,
 or `nothing` where the filesystem does not number its files.
 """
 fileid(::AbstractStatus) = nothing
-fileid(st::Base.Filesystem.StatStruct) = if !iszero(st.inode) UInt(st.device), UInt(st.inode) end
+
+Base.samefile(a::AbstractStatus, b::AbstractStatus) = !isnothing(fileid(a)) && fileid(a) == fileid(b)
 
 const STATUS_KINDS = (file = (S_IFREG, 0o644), directory = (S_IFDIR, 0o755), link = (S_IFLNK, 0o777), absent = (0x0000, 0o000))
 
@@ -281,26 +288,53 @@ Base.filemode(st::FileStatus) = UInt(st.mode)
 Base.filesize(st::FileStatus) = st.size
 Base.mtime(st::FileStatus) = st.mtime
 
-# The record of a POSIX filesystem for `st`, of the path `desc`, with zero for what `st` does not tell
-posixstat(st::Base.Filesystem.StatStruct, desc::AbstractString) = st
+"""
+    PosixStat <: AbstractStatus
+    PosixStat(st::AbstractStatus)
 
-function posixstat(st::AbstractStatus, desc::AbstractString)
-    ispath(st) || return absent(desc)
-    device, inode = @something fileid(st) (UInt(0), UInt(0))
-    Base.Filesystem.StatStruct(desc, device, inode, UInt(filemode(st)), 1, UInt(0), UInt(0), UInt(0), Int64(filesize(st)), Int64(0),
-                               Int64(0), Float64(mtime(st)), Float64(ctime(st)), Int32(0))
+The record that a POSIX filesystem keeps of a file, with the fields of Base's
+`StatStruct`: `device`, `inode`, `mode`, `nlink`, `uid`, `gid`, `rdev`, `size`,
+`blksize`, `blocks`, `mtime` and `ctime`. All are zero for a path that leads
+nowhere.
+
+`PosixStat(st)` gives the record for any status, with zero for what `st` does
+not tell.
+"""
+struct PosixStat <: AbstractStatus
+    device::UInt
+    inode::UInt
+    mode::UInt
+    nlink::Int
+    uid::UInt
+    gid::UInt
+    rdev::UInt
+    size::Int64
+    blksize::Int64
+    blocks::Int64
+    mtime::Float64
+    ctime::Float64
 end
 
-"""
-    absent(desc::AbstractString, errno::Integer = Libc.ENOENT) -> StatStruct
+PosixStat(st::PosixStat) = st
 
-What `stat` and `lstat` give of the path `desc`, which leads nowhere: a
-`StatStruct` that is not `ispath`. `errno` is `ENOENT`, or `ENOTDIR` where the
-path passes through something that is not a directory.
+function PosixStat(st::AbstractStatus)
+    device, inode = @something fileid(st) (UInt(0), UInt(0))
+    PosixStat(device, inode, UInt(filemode(st)), Int(ispath(st)), 0, 0, 0, filesize(st), 0, 0, mtime(st), ctime(st))
+end
+
+Base.filemode(st::PosixStat) = st.mode
+Base.filesize(st::PosixStat) = st.size
+Base.mtime(st::PosixStat) = st.mtime
+Base.ctime(st::PosixStat) = st.ctime
+fileid(st::PosixStat) = if !iszero(st.inode) st.device, st.inode end
+
 """
-absent(desc::AbstractString, errno::Integer = Libc.ENOENT) =
-    Base.Filesystem.StatStruct(desc, UInt(0), UInt(0), UInt(0), 0, UInt(0), UInt(0), UInt(0), Int64(0), Int64(0), Int64(0), 0.0, 0.0,
-                               if errno == Libc.ENOTDIR Base.UV_ENOTDIR else Base.UV_ENOENT end)
+    absent() -> PosixStat
+
+What `stat` and `lstat` give of a path that leads nowhere: a status that is not
+`ispath`.
+"""
+absent() = PosixStat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0)
 
 # Errors
 
@@ -362,21 +396,16 @@ end
 failed(operation::AbstractString, path, errnum::Integer = Libc.errno()) = throw(failure(operation, path, errnum))
 
 # The status `st` of what is at `path`, if something is, or the error that its absence is
-function present(st::Base.Filesystem.StatStruct, path = st.desc)
-    ispath(st) && return st
-    failed("stat", path, if st.ioerrno == Base.UV_ENOTDIR Libc.ENOTDIR else Libc.ENOENT end)
-end
-
 present(st::AbstractStatus, path = "") = if ispath(st) st else failed("stat", path, Libc.ENOENT) end
 
-# What `f` gives, or the `stat` of nothing, for a filesystem that learns as an error that `desc` leads nowhere
-function orabsent(f, desc::AbstractString)
+# What `f` gives, or the `stat` of nothing, for a filesystem that learns as an error that a path leads nowhere
+function orabsent(f)
     try
         f()
     catch err
         err isa SystemFailure || rethrow()
         err.errnum in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
-        absent(desc, err.errnum)
+        absent()
     end
 end
 

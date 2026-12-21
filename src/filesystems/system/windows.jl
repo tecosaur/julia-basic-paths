@@ -270,7 +270,7 @@ function fileinformation(hdl::LocalFileHandle)
     info[]
 end
 
-function statinterpret(desc::String, info::BY_HANDLE_FILE_INFORMATION, err::Int32)
+function statinterpret(info::BY_HANDLE_FILE_INFORMATION)
     attrs, size = info[1], UInt64(info[9]) << 32 | UInt64(info[10])
     perms = if iszero(attrs & FILE_ATTRIBUTE_READONLY) 0o777 else 0o555 end
     mode = if !iszero(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
@@ -280,24 +280,22 @@ function statinterpret(desc::String, info::BY_HANDLE_FILE_INFORMATION, err::Int3
     else
         S_IFDIR | perms
     end
-    Base.Filesystem.StatStruct(
-        desc,
-        UInt(info[8]),                        # dev: volume serial number
+    PosixStat(
+        info[8],                              # dev: volume serial number
         UInt(info[12]) << 32 | UInt(info[13]), # ino: file index
-        UInt(mode),
-        Int(info[11]),                        # nlink
-        UInt(0),                              # uid
-        UInt(0),                              # gid
-        UInt(0),                              # rdev
-        Int64(size),
-        Int64(4096),                          # blksize
-        Int64(cld(size, 512)),                # blocks
+        mode,
+        info[11],                             # nlink
+        0,                                    # uid
+        0,                                    # gid
+        0,                                    # rdev
+        size,
+        4096,                                 # blksize
+        cld(size, 512),                       # blocks
         filetime(info[6], info[7]),           # mtime
-        filetime(info[2], info[3]),           # ctime
-        err)
+        filetime(info[2], info[3]))           # ctime
 end
 
-Base.stat(hdl::LocalFileHandle) = statinterpret("<LocalFileHandle>", fileinformation(hdl), Int32(0))
+Base.stat(hdl::LocalFileHandle) = statinterpret(fileinformation(hdl))
 
 # Handles are opened on the reparse point itself, so `stat` is already `lstat`
 Base.islink(hdl::LocalFileHandle) = !iszero(fileinformation(hdl)[1] & FILE_ATTRIBUTE_REPARSE_POINT)
@@ -469,13 +467,13 @@ function kind(attrs::UInt32)
 end
 
 # The `stat` of what `wname` leads to from `root`, opened for `desired`, or of nothing where it leads nowhere
-function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32, desc::String)
+function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
     access, options = opening(desired)
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     if !ntsuccess(status)
         errno = get(ERRNOS, doserror(status), Libc.EIO)
         errno in (Libc.ENOENT, Libc.ENOTDIR) || throw(failure("stat", "", errno))
-        return absent(desc, errno)
+        return absent()
     end
     hdl = LocalFileHandle(fd, access, true)
     try
@@ -486,8 +484,8 @@ function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}
 end
 
 # Any real access opens the target of a link, like posix `fstatat` without `AT_SYMLINK_NOFOLLOW`, where no access opens the link itself
-Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., FILE_READ_ATTRIBUTES, String(path))
-Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., 0x00000000, String(path))
+Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., FILE_READ_ATTRIBUTES)
+Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., 0x00000000)
 
 # Extra methods: filesystem details
 #

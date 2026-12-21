@@ -224,7 +224,7 @@ end
     @test read(p"$memory/shelf/moby", String) == "call me" && readdir(p"$memory/shelf") == ["emma", "moby"]
     merged = Paths.root(Paths.MergedFilesystem(Paths.filesystem(memory), shelf))
     @test readdir(merged) == ["a", "b", "c", "emma", "moby", "shelf"] && filesize(p"$merged/emma") == 8 && read(p"$merged/moby", String) == "call me"
-    @test stat(p"$merged/emma") isa Base.Filesystem.StatStruct && isfile(p"$merged/emma") && mtime(p"$merged/emma") == 7.5
+    @test stat(p"$merged/emma") isa Paths.PosixStat && isfile(p"$merged/emma") && mtime(p"$merged/emma") == 7.5
     @test read(p"$(Paths.root(Paths.ReadOnlyFilesystem(shelf)))/emma", String) == "handsome"
 end
 
@@ -988,9 +988,9 @@ function Base.stat(fs::KeyValueFilesystem, path::PosixPath)
     elseif isprefix(fs, key)
         Base.Filesystem.S_IFDIR | 0o755, 0
     else
-        return Paths.absent(String(path))
+        return Paths.absent()
     end
-    Base.Filesystem.StatStruct(String(path), UInt(0), UInt(0), UInt(mode), 1, UInt(0), UInt(0), UInt(0), Int64(size), Int64(0), Int64(0), 0.0, 0.0, Int32(0))
+    Paths.PosixStat(0, 0, mode, 1, 0, 0, 0, size, 0, 0, 0.0, 0.0)
 end
 
 function Base.open(fs::KeyValueFilesystem, path::PosixPath; kwargs...)

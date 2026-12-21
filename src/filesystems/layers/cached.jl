@@ -18,7 +18,7 @@ struct CachedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, C <: A
 end
 
 # Open the copy of the file that `st` is of, making one first from `source` if there is none that is current
-function cached(source::Fn, layer::CachedFilesystem, st::Status; kwargs...) where {Fn}
+function cached(source::Fn, layer::CachedFilesystem, st::AbstractStatus; kwargs...) where {Fn}
     file = @something fileid(st) return source()
     copy, version = joinpath(layer.cache, typeof(layer.cache.path)(string(first(file), '-', last(file)))), (mtime(st), Int64(filesize(st)))
     @lock layer.lock if get(layer.copied, file, nothing) != version

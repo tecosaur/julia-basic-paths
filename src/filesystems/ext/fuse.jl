@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using Base.Filesystem: S_IFMT, S_IFREG
-using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, posixstat, root, handle, children, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, PosixStat, root, handle, children, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -378,15 +378,15 @@ function seconds(time::Float64)
     UInt64(max(whole, 0)), round(UInt32, (time - whole) * 1e9)
 end
 
-function attributes(st::Base.Filesystem.StatStruct, id::UInt64)
+function attributes(st::PosixStat, id::UInt64)
     (msecs, mnsecs), (csecs, cnsecs) = seconds(st.mtime), seconds(st.ctime)
     Attr(id, st.size, st.blocks, msecs, msecs, csecs, mnsecs, mnsecs, cnsecs, st.mode, max(st.nlink, 1), st.uid, st.gid, st.rdev % UInt32, st.blksize, 0)
 end
 
-identified(st::Base.Filesystem.StatStruct) = UInt(st.device), UInt(st.inode)
+identified(st::PosixStat) = UInt(st.device), UInt(st.inode)
 
 # The number the kernel is to know `hdl` by: that of what it has already looked up, where the filesystem tells files apart
-function remember!(mount::Mount, hdl::AbstractFileHandle, st::Base.Filesystem.StatStruct)
+function remember!(mount::Mount, hdl::AbstractFileHandle, st::PosixStat)
     identity = identified(st)
     id = get(mount.ids, identity, nothing)
     if !isnothing(id)
@@ -427,15 +427,15 @@ function initialise(::Mount, ::UInt64, body)
 end
 
 # The record that the kernel is answered from, of the entry `name` of the directory `parent`, unfollowed
-linkstatus(mount::Mount, parent::UInt64, name::PlainPath) = posixstat(lstat(node(mount, parent).handle, name), String(name))
+linkstatus(mount::Mount, parent::UInt64, name::PlainPath) = PosixStat(lstat(node(mount, parent).handle, name))
 
 # What the kernel is told of the entry `name` of the directory `parent`, which it then holds a reference to. What a
 # handle is already held to, as to most of what is looked up again, is known by its `lstat` alone.
-function entered(mount::Mount, parent::UInt64, name::PlainPath, st::Base.Filesystem.StatStruct = linkstatus(mount, parent, name))
+function entered(mount::Mount, parent::UInt64, name::PlainPath, st::PosixStat = linkstatus(mount, parent, name))
     id = get(mount.ids, identified(st), nothing)
     if isnothing(id)
         hdl = handle(node(mount, parent).handle, name; follow = false)
-        st = posixstat(stat(hdl), "")
+        st = PosixStat(stat(hdl))
         id = remember!(mount, hdl, st)
     else
         mount.nodes[id].lookups += 1
@@ -460,7 +460,7 @@ function batchforget(mount::Mount, ::UInt64, body)
     Unanswered()
 end
 
-getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(posixstat(stat(node(mount, id).handle), ""), id))
+getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(PosixStat(stat(node(mount, id).handle)), id))
 
 readtarget(mount::Mount, id::UInt64, body) = String(readlink(node(mount, id).handle))
 

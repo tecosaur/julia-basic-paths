@@ -121,7 +121,7 @@ function statinroot(root::LocalFileHandle, path::String, follow::Bool)
     fd = rootedfd(root, path, pathflags(follow))
     if fd < 0
         err = Libc.errno()
-        err in (Libc.ENOENT, Libc.ENOTDIR) && return absent(path, err)
+        err in (Libc.ENOENT, Libc.ENOTDIR) && return absent()
         unrooted(err) || failed("stat", path, err)
         return
     end
@@ -130,7 +130,7 @@ function statinroot(root::LocalFileHandle, path::String, follow::Bool)
     errno = Libc.errno()
     @ccall close(fd::Cint)::Cint
     err < 0 && failed("stat", path, errno)
-    statinterpret(path, statbuf[], err)
+    statinterpret(statbuf[])
 end
 
 function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mode::Integer = 0o666, kwargs...)

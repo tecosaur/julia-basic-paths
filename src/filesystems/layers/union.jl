@@ -36,7 +36,7 @@ member(f::F, fs::UnionFilesystem, index::Int, arguments::Vararg{Any, N}) where {
 present(member::AbstractFilesystem, path::PlainPath) = ispath(lstat(member, path))
 
 # What a member tells of `path`, as the record that a union keeps of whatever kind of status its members give
-status(member::AbstractFilesystem, path::PlainPath) = posixstat(lstat(member, path), String(path))
+status(member::AbstractFilesystem, path::PlainPath) = PosixStat(lstat(member, path))
 
 whiteout(path::P) where {P <: PlainPath} = joinpath(parent(path), P(WHITEOUT * basename(path)))
 
@@ -72,7 +72,7 @@ struct Reached{P <: PlainPath}
     path::P
     above::Layers
     holder::Int
-    st::Base.Filesystem.StatStruct
+    st::PosixStat
     below::Layers
 end
 
@@ -81,7 +81,7 @@ Reached(fs::UnionFilesystem, root::PlainPath) = Reached(root, Layers(), 1, membe
 # `name` within `dir`, among the members `above` that make that directory up, each of which is asked for it once
 function Reached(fs::UnionFilesystem, above::Layers, dir::P, name::Union{String, SubString{String}}) where {P <: PlainPath}
     path = joinname(dir, name)
-    holder, held, below = 0, absent(String(path)), Layers()
+    holder, held, below = 0, absent(), Layers()
     for index in above
         marked = marks(fs, index)
         iszero(holder) && marked && startswith(name, WHITEOUT) && break
@@ -145,7 +145,7 @@ end
 
 # The `lstat` of what `path` leads to, which a member gave, or of nothing where no member holds it
 function statpath(fs::UnionFilesystem, path::PlainPath, follow::Bool)
-    orabsent(() -> canonical(fs, path, follow).st, String(path))
+    orabsent(() -> canonical(fs, path, follow).st)
 end
 
 Base.stat(fs::UnionFilesystem, path::PlainPath) = statpath(fs, path, true)

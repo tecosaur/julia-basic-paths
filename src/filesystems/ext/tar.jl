@@ -126,10 +126,9 @@ end
 
 function Base.lstat(archive::TarArchive, path::PosixPath)
     name = memberkey(String(path))
-    haskey(archive.members, name) || haskey(archive.listing, name) || return absent(String(path))
+    haskey(archive.members, name) || haskey(archive.listing, name) || return absent()
     found = member(archive, path)
-    Base.Filesystem.StatStruct(String(path), UInt(0), UInt(found.offset ÷ BLOCK), UInt(found.mode), 1, UInt(0), UInt(0), UInt(0),
-                               found.size, Int64(BLOCK), Int64(cld(found.size, BLOCK)), found.mtime, found.mtime, Int32(0))
+    PosixStat(0, found.offset ÷ BLOCK, found.mode, 1, 0, 0, 0, found.size, BLOCK, cld(found.size, BLOCK), found.mtime, found.mtime)
 end
 
 Base.stat(archive::TarArchive, path::PosixPath) = lstat(archive, path)

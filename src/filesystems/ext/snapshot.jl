@@ -117,8 +117,7 @@ handle(base::SnapshotBase, path::PosixPath; follow::Bool = true, kwargs...) =
 
 function Base.stat(hdl::ObjectHandle)
     size = if isdir(hdl) length(hdl.fs.store.trees[hdl.id]) else length(hdl.fs.store.blobs[hdl.id]) end
-    Base.Filesystem.StatStruct("<ObjectHandle>", UInt(0), UInt(hdl.id), UInt(hdl.mode), 1, UInt(0), UInt(0), UInt(0),
-                               Int64(size), Int64(512), Int64(cld(size, 512)), 0.0, 0.0, Int32(0))
+    PosixStat(0, hdl.id, hdl.mode, 1, 0, 0, 0, size, 512, cld(size, 512), 0.0, 0.0)
 end
 
 Base.isdir(hdl::ObjectHandle) = hdl.mode & 0o170000 == S_IFDIR
@@ -141,8 +140,8 @@ function children(base::SnapshotBase, path::PosixPath)
     hdl => [entry.name => entry.mode & S_IFMT for entry in hdl.fs.store.trees[hdl.id]]
 end
 
-Base.stat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path)), String(path))
-Base.lstat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path; follow = false)), String(path))
+Base.stat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path)))
+Base.lstat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path; follow = false)))
 Base.readlink(base::SnapshotBase, path::PosixPath) = readlink(handle(base, path; follow = false))
 
 function Base.open(base::SnapshotBase, path::PosixPath; kwargs...)

@@ -206,8 +206,7 @@ function replacing(place, operation::String, src::ActualPath, dst::ActualPath, f
 end
 
 # Without inodes every entry reports zero, and those of two filesystems can be numbered alike
-sameentry(a::Status, base, b::Status, tobase) =
-    !isnothing(fileid(a)) && filesystem(base) === filesystem(tobase) && fileid(a) == fileid(b)
+sameentry(a::AbstractStatus, base, b::AbstractStatus, tobase) = filesystem(base) === filesystem(tobase) && samefile(a, b)
 
 Base.samefile(a::AbstractFileHandle, b::AbstractFileHandle) = sameentry(stat(a), a, stat(b), b)
 

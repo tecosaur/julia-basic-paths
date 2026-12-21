@@ -287,25 +287,24 @@ children(base::MemoryBase, path::PosixPath) = listed(first(origin(base, path)), 
 # Stat
 
 # Requires `fs.lock` to be held
-function statnode(node::Node, desc::String)
+function statnode(node::Node)
     (; number, content, mode, mtime, ctime, links) = live(node).inode
     size = if content isa Blocks length(content) elseif content isa PosixPath ncodeunits(String(content)) else sizeof(UInt) * length(content) end
-    Base.Filesystem.StatStruct(desc, UInt(1), number, UInt(mode), links, UInt(0), UInt(0), UInt(0),
-                               Int64(size), Int64(512), Int64(cld(size, 512)), mtime, ctime, Int32(0))
+    PosixStat(1, number, mode, links, 0, 0, 0, size, 512, cld(size, 512), mtime, ctime)
 end
 
 # The `stat` of what `path` leads to from `base`, through a final symbolic link when `followlink` is set
 function statpath(base::MemoryBase, path::PosixPath, followlink::Bool)
-    (fs, start), desc = origin(base, path), String(path)
-    orabsent(desc) do
+    fs, start = origin(base, path)
+    orabsent() do
         @lock fs.lock begin
             node = reach(fs, start, path, followlink)
-            if isnothing(node) absent(desc) else statnode(node, desc) end
+            if isnothing(node) absent() else statnode(node) end
         end
     end
 end
 
-Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); @lock hdl.fs.lock statnode(hdl.node, "<MemoryFileHandle>"))
+Base.stat(hdl::MemoryFileHandle) = (checkopen(hdl); @lock hdl.fs.lock statnode(hdl.node))
 Base.stat(base::MemoryBase, path::PosixPath) = statpath(base, path, true)
 
 # File content
@@ -524,7 +523,7 @@ function Base.lstat(hdl::MemoryFileHandle, path::PosixPath)
     @lock hdl.fs.lock begin
         isdirectory(hdl.node) || return statpath(hdl, path, false)
         node = get(members(hdl.node), name, nothing)
-        if isnothing(node) absent(name) else statnode(node, name) end
+        if isnothing(node) absent() else statnode(node) end
     end
 end
 

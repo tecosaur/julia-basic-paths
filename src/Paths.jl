@@ -10,7 +10,7 @@ public filesystem, pathtype, children, copyfile, utime # the interface functions
 
 public FilesystemError, MissingPath, ExistingPath, UnsupportedOperation, PermissionDenied
 
-public AbstractStatus, FileStatus, fileid
+public AbstractStatus, FileStatus, PosixStat, fileid
 
 public ReadOnlyFilesystem, JailedFilesystem, MergedFilesystem, CopyOnWriteFilesystem, OverlayFilesystem, FilteredFilesystem,
     CachedFilesystem
