@@ -91,14 +91,43 @@ struct OpenHow
     resolve::UInt64
 end
 
-function openinroot(root::LocalFileHandle, path::String)
+# A descriptor for what `path` leads to with `root` as its root, through a last symbolic link if `follow`
+function rootedfd(root::LocalFileHandle, path::String, follow::Bool)
+    how = Ref(OpenHow(O_PATH | JL_O_CLOEXEC | if follow 0 else O_LINK end, 0, RESOLVE_IN_ROOT))
+    @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
+end
+
+# Whether `err` is of a kernel that will not resolve within a root, as before Linux 5.6 or in a sandbox: it is not asked again
+function unrooted(err::Integer)
+    err in (Libc.ENOSYS, Libc.EPERM) || return false
+    OPENAT2_AVAILABLE[] = false
+    true
+end
+
+function openinroot(root::LocalFileHandle, path::String, follow::Bool)
     OPENAT2_AVAILABLE[] || return
-    how = Ref(OpenHow(O_PATH | JL_O_CLOEXEC, 0, RESOLVE_IN_ROOT))
-    fd = @ccall syscall(SYS_OPENAT2::Clong; dirfd(root)::RawFD, path::Cstring, how::Ref{OpenHow}, sizeof(OpenHow)::Csize_t)::Clong
-    fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), O_PATH, true))
-    Libc.errno() in (Libc.ENOSYS, Libc.EPERM) || throw(SystemError("openat2", Libc.errno(), path))
-    OPENAT2_AVAILABLE[] = false # before Linux 5.6, or refused by a sandbox
+    fd = rootedfd(root, path, follow)
+    fd >= 0 && return finalizer(close, LocalFileHandle(RawFD(fd), O_PATH | if follow 0 else O_LINK end, true))
+    err = Libc.errno()
+    unrooted(err) || throw(SystemError("openat2", err, path))
     nothing
+end
+
+function statinroot(root::LocalFileHandle, path::String, follow::Bool)
+    OPENAT2_AVAILABLE[] || return
+    fd = rootedfd(root, path, follow)
+    if fd < 0
+        err = Libc.errno()
+        err in (Libc.ENOENT, Libc.ENOTDIR) && return absent(path, err)
+        unrooted(err) || throw(SystemError("openat2", err, path))
+        return
+    end
+    statbuf = Ref{StatForm}()
+    err = @ccall fstat(fd::Cint, statbuf::Ref{StatForm})::Int32
+    failure = Libc.errno()
+    @ccall close(fd::Cint)::Cint
+    err < 0 && throw(SystemError("fstat", failure, path))
+    statinterpret(path, statbuf[], err)
 end
 
 const RENAME_NOREPLACE = 1

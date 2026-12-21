@@ -1133,6 +1133,15 @@ end
         @test only(read(entry, String) for entry in Paths.children(J("/")) if basename(entry) == "fine") == "inner"
         @test only(names(entry) for entry in Paths.children(J("/")) if basename(entry) == "abs") == ["passwd"]
         @test errno(() -> only(read(entry) for entry in Paths.children(J("/")) if basename(entry) == "escape")) == Libc.ENOENT
+        listed = Dict(String(basename(entry)) => entry for entry in Paths.children(J("/")))
+        @test filesize(listed["fine"]) == 5 && islink(lstat(listed["fine"])) && isfile(stat(listed["fine"])) && filesize(listed["file.txt"]) == 6
+        @test islink(lstat(listed["escape"])) && !ispath(stat(listed["escape"])) && !isfile(listed["escape"]) && !isdir(listed["escape"])
+        @test islink(lstat(listed["abs"])) && isdir(stat(listed["abs"])) && errno(() -> stat(listed["loop"])) == Libc.ELOOP
+        @test read(joinpath(listed["sub"], P("inner.txt")), String) == "inner" && isdir(parent(listed["sub"]))
+        @test read(handle(listed["fine"]; read = true), String) == "inner" && isreadable(listed["file.txt"])
+        @test errno(() -> handle(listed["escape"])) == Libc.ENOENT
+        @test islink(lstat(J("/escape"))) && islink(stat(handle(J("/fine"); follow = false))) && !ispath(lstat(J("/sub/up/secret.txt")))
+        @test errno(() -> lstat(J("/loop/x"))) == Libc.ELOOP && !ispath(stat(J("/file.txt/x"))) && !ispath(stat(J("/nowhere/x")))
         @test mapreducepath(_ -> 1, +, J("/")) == 13
         write(J("/sub/up/written.txt"), "w"); mkdir(J("/sub/up/made")); touch(J("/abs/touched")); write(J("/tonew"), "via link")
         @test read(p"$outside/jail/written.txt", String) == "w" && isdir(p"$outside/jail/made") && isfile(p"$outside/jail/etc/touched")

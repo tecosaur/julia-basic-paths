@@ -80,8 +80,9 @@ end
 
 joinname(dir::LocalRelpath, name::AbstractString) = RelativePath(dir.parent, joinname(LocalFilepath(dir.path), name).path)
 
-# How the system can resolve `path` with `root` as its root, if it can
-openinroot(::LocalFileHandle, ::AbstractString) = nothing
+# How the system can resolve `path` with `root` as its root, to a handle or to a `stat`, if it can
+openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
+statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 
 # Platform-specific implementations of the AbstractFilesystem interface
 @static if Sys.iswindows()

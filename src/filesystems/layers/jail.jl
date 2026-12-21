@@ -42,10 +42,10 @@ function components(path::P) where {P <: PlainPath}
     names
 end
 
-# How the filesystem within can itself resolve `names` from `start` without leaving the jail, if it can
-shortcut(::JailedFilesystem, start, names::Vector{String}) = nothing
-shortcut(jail::JailedFilesystem{LocalFilesystem}, start::LocalFileHandle, names::Vector{String}) =
-    if start === jail.root openinroot(start, join(names, '/')) end
+# What `inroot` gives for `path` from `start`, where the filesystem within can itself resolve that without leaving the jail
+shortcut(inroot, ::JailedFilesystem, start, path::PlainPath, follow::Bool) = nothing
+shortcut(inroot::F, jail::JailedFilesystem{LocalFilesystem}, start::LocalFileHandle, path::PlainPath, follow::Bool) where {F} =
+    if isabsolute(path) || start === jail.root inroot(jail.root, String(path), follow) end
 
 """
     descend(jail::JailedFilesystem, from::H, path::P, [hops::Int]) -> H
@@ -57,7 +57,7 @@ function descend(jail::JailedFilesystem{F, H, P}, from::H, path::P, hops::Int = 
     hops > MAX_SYMLINK_HOPS && throw(SystemError("resolve", Libc.ELOOP))
     start, names = if isabsolute(path) jail.root else from end, components(path)
     isempty(names) && return duplicate(jail, start)
-    direct = shortcut(jail, start, names)
+    direct = shortcut(openinroot, jail, start, path, true)
     isnothing(direct) || return direct
     current = duplicate(jail, start)
     for name in names
@@ -109,6 +109,8 @@ function placed(f::Fn, base::JailBase, path::AbstractPath; follow::Bool = false)
 end
 
 function within(base::JailBase, path::AbstractPath; follow::Bool = true)
+    direct = shortcut(openinroot, filesystem(base), origin(base), path, follow)
+    isnothing(direct) || return direct
     dir, name = slot(filesystem(base), origin(base), path, follow)
     isnothing(name) && return dir
     try
@@ -131,7 +133,10 @@ end
 
 handle(base::JailBase, path::AbstractPath; follow::Bool = true, kwargs...) = LayerHandle(filesystem(base), within(base, path; follow))
 
-Base.stat(base::JailBase, path::AbstractPath) = orabsent(() -> resolved(stat, base, path), string(path))
+statwithin(base::JailBase, path::AbstractPath, follow::Bool) =
+    @something shortcut(statinroot, filesystem(base), origin(base), path, follow) orabsent(() -> resolved(stat, base, path; follow), string(path))
+
+Base.stat(base::JailBase, path::AbstractPath) = statwithin(base, path, true)
 Base.open(base::JailBase, path::AbstractPath; kwargs...) = placed((dir, name) -> open(dir, name; kwargs...), base, path; follow = true)
 
 for f in (:isreadable, :iswritable, :isexecutable)
@@ -142,16 +147,58 @@ for f in (:isreadable, :iswritable, :isexecutable)
     end
 end
 
-# The entries of a directory resolve from a handle to it, as any other path of the jail does
-function children(base::JailBase, path::P) where {P <: AbstractPath}
+function children(base::JailBase, path::AbstractPath)
     dir = within(base, path)
     entries = children(dir)
     isnothing(entries) && (close(dir); return)
     here = LayerHandle(filesystem(base), dir)
-    [RelativePath(here, P(String(basename(entry)))) for entry in entries]
+    Iterators.map(entry -> JailEntry(here, entry), entries)
 end
 
 children(hdl::LayerHandle{<:JailedFilesystem{F, H, P}}) where {F, H, P} = children(hdl, P(pseudoself(P)))
+
+# Directory entries
+
+"""
+    JailEntry
+
+An entry of a directory of a jail: the entry that the filesystem within gave,
+and a handle to the directory it is in. What it is in itself is asked of that
+entry, with no link followed. Whatever would follow a link (what it leads to,
+opening it, listing it) is resolved from the directory as any path of the jail
+is, so an entry that is a link leads no further than the jail does.
+"""
+struct JailEntry{J <: JailedFilesystem, H <: AbstractFileHandle, E} <: AbstractResolvable{LayerHandle{J, H}}
+    dir::LayerHandle{J, H}
+    entry::E
+end
+
+filesystem(entry::JailEntry) = filesystem(entry.dir)
+Base.basename(entry::JailEntry) = basename(entry.entry)
+Base.parent(entry::JailEntry) = entry.dir
+Base.joinpath(entry::JailEntry{<:JailedFilesystem{F, H, P}}, rest::P...) where {F, H, P} = joinpath(entry.dir, P(String(basename(entry))), rest...)
+
+Base.show(io::IO, entry::JailEntry) = print(io, "JailEntry(", repr(String(basename(entry))), ')')
+
+Base.lstat(entry::JailEntry) = lstat(entry.entry)
+Base.islink(entry::JailEntry) = islink(entry.entry)
+
+function Base.stat(entry::JailEntry)
+    st = lstat(entry)
+    if islink(st) stat(joinpath(entry)) else st end
+end
+
+for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
+    @eval Base.$f(entry::JailEntry) = $f(stat(entry))
+end
+
+for f in (:filemode, :filesize, :mtime, :ctime)
+    @eval Base.$f(entry::JailEntry) = $f(present(stat(entry)))
+end
+
+for f in (:handle, :children, :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(entry::JailEntry; kwargs...) = $f(joinpath(entry); kwargs...)
+end
 
 # Writing
 
@@ -176,7 +223,7 @@ end
 
 # Links
 
-Base.lstat(base::JailBase, path::AbstractPath) = orabsent(() -> resolved(stat, base, path; follow = false), string(path))
+Base.lstat(base::JailBase, path::AbstractPath) = statwithin(base, path, false)
 Base.readlink(base::JailBase, path::AbstractPath) = resolved(readlink, base, path; follow = false)
 Base.symlink(target::PlainPath, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
 
