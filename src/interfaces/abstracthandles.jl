@@ -35,6 +35,23 @@ If `x` is already an `AbstractHandle`, it is returned unmodified.
 function handle(h::AbstractHandle) h end
 
 """
+    handle(f::Function, x::AbstractResolvable; kwargs...)
+
+Resolve `x` into a handle, call `f` with it, and close the handle once `f`
+returns or throws. A handle that is given, not made, is left open.
+"""
+function handle(f::Function, x::AbstractResolvable; kwargs...)
+    hdl = handle(x; kwargs...)
+    try
+        f(hdl)
+    finally
+        close(hdl)
+    end
+end
+
+handle(f::Function, hdl::AbstractHandle) = f(hdl)
+
+"""
     Unhandleable <: AbstractHandle
 
 Singleton handle type representing any resource that cannot be given a handle.

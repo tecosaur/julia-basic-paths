@@ -155,6 +155,26 @@ POSIX && @testset "a handle is not passed on to a command" begin
     end
 end
 
+@testset "a handle for as long as it is needed" begin
+    memory = Paths.root(Paths.MemoryFilesystem())
+    write(p"$memory/file", "abc")
+    kept = handle(memory) do dir
+        @test isopen(dir) && read(p"$dir/file", String) == "abc"
+        dir
+    end
+    @test !isopen(kept) && handle(isdir, memory) && handle(hdl -> read(hdl, String), p"$memory/file"; read = true) == "abc"
+    @test_throws Paths.MissingPath handle(isdir, p"$memory/nope")
+    held = handle(memory)
+    @test handle(hdl -> hdl === held, held) && isopen(held)
+    thrown = try handle(hdl -> (global leaked = hdl; error("within")), memory) catch err; err end
+    @test thrown isa ErrorException && !isopen(leaked)
+    POSIX && mktempdir() do tmp
+        before = openfds()
+        @test handle(dir -> filesize(p"$dir/file"), (write(joinpath(tmp, "file"), "abcd"); parse(Paths.LocalFilepath, tmp))) == 4
+        @test openfds() == before
+    end
+end
+
 @testset "how an operation fails" begin
     memory = Paths.MemoryFilesystem()
     filesystems = Any[Paths.root(memory), Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))]
