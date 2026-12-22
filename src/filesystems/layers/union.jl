@@ -225,8 +225,23 @@ function Base.stat(listed::Listed, name::PlainPath)
     if islink(reached.st) stat(listed.fs, reached.path) else reached.st end
 end
 
-for f in (:handle, :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(listed.fs, joinname(listed.reached.path, String(name)); kwargs...)
+# All else of a name in the directory is asked of the union, by the path of that name
+located(listed::Listed, name::PlainPath) = listed.fs, joinname(listed.reached.path, String(name))
+
+for f in (:handle, :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable), :(Base.mkdir), :(Base.touch), :(Base.rm), :removetree)
+    @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(located(listed, name)...; kwargs...)
+end
+
+Base.symlink(target::String, listed::Listed, name::PlainPath) = symlink(target, located(listed, name)...)
+
+for (f, arguments) in METADATA
+    @eval $f(listed::Listed, name::PlainPath, $(arguments...)) = $f(located(listed, name)..., $(map(argument -> first(argument.args), arguments)...))
+end
+
+for f in (:(Base.rename), :(Base.hardlink))
+    @eval $f(listed::Listed, name::PlainPath, tobase::Union{UnionFilesystem, Listed}, topath::PlainPath; kwargs...) =
+        $f(located(listed, name)..., located(tobase, topath)...; kwargs...)
+    @eval $f(fs::UnionFilesystem, path::PlainPath, listed::Listed, name::PlainPath; kwargs...) = $f(fs, path, located(listed, name)...; kwargs...)
 end
 
 function children(listed::Listed, name::PlainPath)

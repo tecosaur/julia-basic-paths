@@ -102,10 +102,21 @@ function Base.parent(path::RelativePath)
     RelativePath(path.parent, pure)
 end
 
+# `f` of the base that `x` is reached from, a filesystem or a handle, and its path from there. Each operation on a
+# path is written once in terms of this, which is all that a new kind of path has to give.
+@inline withbase(f::F, path::ActualPath, arguments::Vararg{Any, N}; kwargs...) where {F, N} = f(base(path), path.path, arguments...; kwargs...)
+
+withbase(f, hdl::AbstractFileHandle, arguments...; kwargs...) =
+    throw(ArgumentError("This operation acts on a name in a directory, and $hdl is a handle to the file itself. Use a path or a directory entry."))
+
+# `f` of the base and path of each of two, for an operation from one to the other
+@inline withbases(f::F, from::Path, to::Path, arguments::Vararg{Any, N}; kwargs...) where {F, N} =
+    withbase((base, path) -> withbase((tobase, topath) -> f(base, path, tobase, topath, arguments...; kwargs...), to), from)
+
 # Reading
 
-for f in (:handle, :(Base.stat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(path::ActualPath; kwargs...) = $f(base(path), path.path; kwargs...)
+for f in (:handle, :(Base.stat), :(Base.lstat), :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(x::Path; kwargs...) = withbase($f, x; kwargs...)
 end
 
 # What the entries of the directory at `path` from `base` give as its path, unless they are told another
@@ -113,49 +124,55 @@ directory(fs::AbstractFilesystem, path::PlainPath{Unhandleable}) = FilePath(fs, 
 directory(hdl::AbstractFileHandle, path::PlainPath{Unhandleable}) = RelativePath(hdl, path)
 
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
-    @eval Base.$f(path::ActualPath) = $f(stat(path))
+    @eval Base.$f(x::Path) = $f(stat(x))
 end
 
+Base.islink(x::Path) = islink(lstat(x))
+
 # A path that leads nowhere is not anything, but has no size or times to give
+function present(x::Path)
+    st = stat(x)
+    ispath(st) && return st
+    withbase((base, path) -> failed("stat", path, Libc.ENOENT), x)
+end
+
 for f in (:filemode, :filesize, :mtime, :ctime, :uperm, :gperm, :operm, :issetuid, :issetgid, :issticky)
-    @eval Base.$f(path::ActualPath) = $f(present(stat(path), path.path))
+    @eval Base.$f(x::Path) = $f(present(x))
 end
 
 # Writing
 
 for f in (:mkdir, :mkpath, :touch)
-    @eval Base.$f(path::ActualPath; kwargs...) = (Base.$f(base(path), path.path; kwargs...); path)
+    @eval Base.$f(x::Path; kwargs...) = (withbase(Base.$f, x; kwargs...); x)
 end
 
-function Base.rm(path::ActualPath; recursive::Bool = false)
-    if recursive removetree(base(path), path.path) else rm(base(path), path.path) end
-    path
+function Base.rm(x::Path; recursive::Bool = false)
+    if recursive withbase(removetree, x) else withbase(rm, x) end
+    x
 end
 
-Base.readdir(dir::Union{ActualPath, AbstractFileHandle}) = sort!(entrynames(children(dir)))
+Base.readdir(dir::Path) = sort!(entrynames(children(dir)))
 
-Base.rename(src::ActualPath, dst::ActualPath; kwargs...) = (Base.rename(base(src), src.path, base(dst), dst.path; kwargs...); dst)
-Base.truncate(path::ActualPath, size::Integer) = (truncate(base(path), path.path, size); path)
+Base.rename(src::Path, dst::Path; kwargs...) = (withbases(Base.rename, src, dst; kwargs...); dst)
+Base.truncate(x::Path, size::Integer) = (withbase(truncate, x, size); x)
 
 for (f, arguments) in METADATA
-    @eval $f(path::ActualPath, $(arguments...)) = ($f(base(path), path.path, $(map(argument -> first(argument.args), arguments)...)); path)
+    @eval $f(x::Path, $(arguments...)) = (withbase($f, x, $(map(argument -> first(argument.args), arguments)...)); x)
 end
 
-Base.write(path::ActualPath, data) = open(io -> write(io, data), path; write = true, create = true, truncate = true)
+Base.write(x::Path, data) = open(io -> write(io, data), x; write = true, create = true, truncate = true)
 
 # Copying and moving
 
 const UNMOVABLE = (Libc.EXDEV, Libc.EOPNOTSUPP)
 
-function Base.cp(src::ActualPath, dst::ActualPath; force::Bool = false, follow_symlinks::Bool = false)
+function Base.cp(src::Path, dst::Path; force::Bool = false, follow_symlinks::Bool = false)
     inside(dst, src) && throw(ArgumentError("Cannot copy $src to $dst, which is within it."))
-    replacing("copy", src, dst, force) do from
-        copytree(base(from), from.path, base(dst), dst.path, follow_symlinks)
-    end
+    replacing(from -> withbases(copytree, from, dst, follow_symlinks), "copy", src, dst, force)
     dst
 end
 
-function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
+function Base.mv(src::Path, dst::Path; force::Bool = false)
     try
         Base.rename(src, dst; replace = force)
     catch err
@@ -164,7 +181,7 @@ function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
         across || ispath(lstat(dst)) || rethrow()
         replacing("move", src, dst, force) do from
             across || return Base.rename(from, dst)
-            copytree(base(from), from.path, base(dst), dst.path, false)
+            withbases(copytree, from, dst, false)
             rm(from; recursive = true)
         end
     end
@@ -172,7 +189,7 @@ function Base.mv(src::ActualPath, dst::ActualPath; force::Bool = false)
 end
 
 """
-    replacing(place, operation::String, src::ActualPath, dst::ActualPath, force::Bool)
+    replacing(place, operation::String, src::Path, dst::Path, force::Bool)
 
 Have `place(src)` put something at `dst`, in place of what is there if `force`.
 
@@ -181,14 +198,15 @@ moved back should it throw. `src` is passed on as it is reached from a handle
 on its directory, where it is still found when it lies within `dst`. A `dst`
 that cannot be moved aside is removed beforehand.
 """
-function replacing(place, operation::String, src::ActualPath, dst::ActualPath, force::Bool)
+function replacing(place, operation::String, src::Path, dst::Path, force::Bool)
     ispath(lstat(dst)) || return place(src)
     force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
-    sameentry(stat(src), base(src), stat(dst), base(dst)) && throw(ArgumentError("Cannot $operation $src onto itself."))
-    aside = typeof(dst.path)(string(dst.path, '.', rand(UInt32), ".replaced"))
+    sameentry(stat(src), src, stat(dst), dst) && throw(ArgumentError("Cannot $operation $src onto itself."))
+    suffix = string('.', rand(UInt32), ".replaced")
+    aside(path) = typeof(path)(string(path, suffix))
     anchored(src) do held
         try
-            Base.rename(base(dst), dst.path, base(dst), aside; replace = false)
+            withbase((base, path) -> Base.rename(base, path, base, aside(path); replace = false), dst)
         catch err
             err isa SystemFailure && errorcode(err) in UNMOVABLE && !inside(src, dst) || rethrow()
             rm(dst; recursive = true)
@@ -198,10 +216,10 @@ function replacing(place, operation::String, src::ActualPath, dst::ActualPath, f
             place(held)
         catch
             ispath(lstat(dst)) && rm(dst; recursive = true)
-            Base.rename(base(dst), aside, base(dst), dst.path)
+            withbase((base, path) -> Base.rename(base, aside(path), base, path), dst)
             rethrow()
         end
-        removetree(base(dst), aside)
+        withbase((base, path) -> removetree(base, aside(path)), dst)
     end
 end
 
@@ -235,7 +253,8 @@ realpath(LocalFilesystem(), "bin/../share") # the `share` beside wherever `bin` 
 joinpath(parent(realpath(p"bin")), p"share") # the same, from a path
 ```
 """
-Base.realpath(path::ActualPath) = realpath(base(path), String(path.path))
+Base.realpath(x::Path) = withbase((base, path) -> realpath(base, String(path)), x)
+Base.realpath(hdl::AbstractFileHandle) = FilePath(filesystem(hdl), whereabouts(hdl, ""))
 
 function Base.realpath(base::FilesystemBase, text::AbstractString)
     fs, P = filesystem(base), pathtype(base)
@@ -272,19 +291,14 @@ function whereabouts(hdl::AbstractFileHandle, text)
 end
 
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
-inside(inner::ActualPath, outer::ActualPath) =
+inside(inner::Path, outer::Path) =
     inner isa FilePath && outer isa FilePath && inner.fs === outer.fs && inner.path != outer.path && startswith(inner.path, outer.path)
 
-# `path` as it is reached from a handle on its directory, which still leads to it once that directory is moved
-function anchored(f, path::ActualPath)
-    above, name = parent(path.path), basename(path.path)
-    (isnothing(above) || isnothing(name)) && return f(path)
-    dir = handle(base(path), above)
-    try
-        f(RelativePath(dir, typeof(path.path)(name)))
-    finally
-        close(dir)
-    end
+# `x` as it is reached from a handle on its directory, which still leads to it once that directory is moved
+function anchored(f, x::Path)
+    above, name = parent(x), basename(x)
+    (isnothing(above) || isnothing(name) || name == pseudoself(pathtype(x))) && return f(x)
+    handle(dir -> f(RelativePath(dir, segment(pathtype(x), String(name)))), above)
 end
 
 function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool, into = nothing)
@@ -314,20 +328,15 @@ end
 
 # Links
 
-Base.lstat(path::ActualPath) = lstat(base(path), path.path)
-Base.islink(path::ActualPath) = islink(lstat(path))
-
-function Base.ismount(path::ActualPath)
-    here, above = lstat(path), lstat(base(path), something(parent(path.path), path.path))
+function Base.ismount(x::Path)
+    here, above = lstat(x), lstat(something(parent(x), x))
     isdir(here) || return false
     (device, inode), (updevice, upinode) = @something(fileid(here), return false), @something(fileid(above), return false)
     device != updevice || inode == upinode
 end
 
-linktext(path::ActualPath) = linktext(base(path), path.path)
-
 """
-    readlink(link::Union{Path, Entry, AbstractFileHandle}) -> PlainPath
+    readlink(link::Path) -> PlainPath
 
 Return the path that the symbolic link `link` holds, which is relative to the
 directory of `link` unless it is absolute. The link is not followed.
@@ -336,7 +345,7 @@ If the text of the link has a `..` after a name that is itself a symbolic link,
 the result is an absolute path from that link's target, as a relative path
 would lead elsewhere.
 """
-Base.readlink(path::ActualPath) = linkpath(() -> something(parent(path), path), pathtype(path), linktext(path))
+Base.readlink(link::Path) = linkpath(() -> something(parent(link), link), pathtype(link), linktext(link))
 Base.readlink(hdl::AbstractFileHandle) =
     linkpath(() -> something(parent(@something pathof(hdl) failed("readlink", "", Libc.ENOENT))), pathtype(hdl), linktext(hdl))
 
@@ -372,20 +381,20 @@ function linkpath(dir::F, ::Type{P}, text::String) where {F, P <: PlainPath}
     at
 end
 
-function Base.symlink(target::PlainPath, link::ActualPath)
+function Base.symlink(target::PlainPath, link::Path)
     target isa pathtype(link) ||
         throw(ArgumentError("Cannot make $link a link to $target, a $(typeof(target)): paths there are of type $(pathtype(link))."))
-    symlink(String(target), base(link), link.path)
+    withbase((base, path) -> symlink(String(target), base, path), link)
     link
 end
 
-function Base.symlink(target::FilePath, link::ActualPath)
-    target.fs === filesystem(base(link)) ||
+function Base.symlink(target::FilePath, link::Path)
+    target.fs === filesystem(link) ||
         throw(ArgumentError("Cannot make $link a link to $target, which is in another filesystem: a link leads to a path of its own filesystem."))
     symlink(target.path, link)
 end
 
-Base.hardlink(src::ActualPath, dst::ActualPath) = (hardlink(base(src), src.path, base(dst), dst.path); dst)
+Base.hardlink(src::Path, dst::Path) = (withbases(hardlink, src, dst); dst)
 
 # A handle that is a path
 

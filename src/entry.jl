@@ -26,6 +26,12 @@ named(item::Pair) = item
 
 Entry(dir::AbstractFileHandle, at::ActualPath, item::Union{AbstractString, Pair}) = Entry(dir, at, named(item)...)
 
+# An entry is reached from the handle of its directory while that is open, and by its path after
+@inline function withbase(f::F, entry::Entry, arguments::Vararg{Any, N}; kwargs...) where {F, N}
+    isopen(entry.dir) && return f(entry.dir, segment(pathtype(entry.at), entry.name), arguments...; kwargs...)
+    withbase(f, joinname(entry.at, entry.name), arguments...; kwargs...)
+end
+
 filesystem(entry::Entry) = filesystem(entry.dir)
 Base.basename(entry::Entry) = entry.name
 Base.parent(entry::Entry) = entry.at
@@ -33,35 +39,16 @@ Base.joinpath(entry::Entry, rest::PlainPath{Unhandleable}...) = joinpath(joinnam
 
 Base.show(io::IO, entry::Entry) = print(io, "Entry(", repr(entry.name), ')')
 
-# `f` of what an entry is reached from and its name there: its directory's handle while that is open, and its path after
-@inline function through(f::F, entry::Entry, arguments::Vararg{Any, N}; kwargs...) where {F, N}
-    isopen(entry.dir) && return f(entry.dir, segment(pathtype(entry.at), entry.name), arguments...; kwargs...)
-    path = joinname(entry.at, entry.name)
-    f(base(path), path.path, arguments...; kwargs...)
-end
-
-Base.lstat(entry::Entry) = through(lstat, entry)
-Base.stat(entry::Entry) = if entry.kind in (0x0000, S_IFLNK) through(stat, entry) else lstat(entry) end
-Base.islink(entry::Entry) = if iszero(entry.kind) islink(lstat(entry)) else entry.kind == S_IFLNK end
-Base.ispath(entry::Entry) = ispath(stat(entry))
-
 # The listing told what an entry is, unless it is a link, which is whatever it leads to
+Base.stat(entry::Entry) = if entry.kind in (0x0000, S_IFLNK) withbase(stat, entry) else lstat(entry) end
+Base.islink(entry::Entry) = if iszero(entry.kind) islink(lstat(entry)) else entry.kind == S_IFLNK end
+
 for (f, kind) in ((:isdir, S_IFDIR), (:isfile, S_IFREG), (:isfifo, S_IFIFO), (:issocket, S_IFSOCK), (:ischardev, S_IFCHR), (:isblockdev, S_IFBLK))
     @eval function Base.$f(entry::Entry)
         entry.kind in (0x0000, S_IFLNK) && return $f(stat(entry))
         entry.kind == $kind
     end
 end
-
-for f in (:filemode, :filesize, :mtime, :ctime)
-    @eval Base.$f(entry::Entry) = $f(present(stat(entry), entry.name))
-end
-
-for f in (:handle, :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(entry::Entry; kwargs...) = through($f, entry; kwargs...)
-end
-
-Base.readlink(entry::Entry) = linkpath(() -> entry.at, pathtype(entry.at), through(linktext, entry))
 
 # Listings
 
@@ -90,6 +77,6 @@ end
 Base.isopen(listing::Listing) = isopen(listing.dir)
 donewith(listing::Listing) = donewith(listing.items)
 
-children(path::ActualPath) = entries(children(base(path), path.path), directory(base(path), path.path))
+children(path::ActualPath) = entries(withbase(children, path), withbase(directory, path))
 children(hdl::AbstractFileHandle) = children(self(hdl))
-children(entry::Entry) = entries(through(children, entry), joinname(entry.at, entry.name))
+children(entry::Entry) = entries(withbase(children, entry), joinname(entry.at, entry.name))

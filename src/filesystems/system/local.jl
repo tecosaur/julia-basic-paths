@@ -102,15 +102,17 @@ Return `path` if it is absolute, and otherwise `path` joined onto the working
 directory. Symbolic links are not followed; use `realpath` for that.
 """
 Base.abspath(path::LocalFilepath) = if isabsolute(path) path else joinpath(cwd(), path.path) end
-Base.abspath(path::LocalRelpath) = convert(LocalFilepath, path)
+Base.abspath(path::Union{LocalRelpath, Entry{LocalFileHandle}}) = convert(LocalFilepath, path)
 
-Base.realpath(path::Union{LocalFilepath, LocalRelpath}) = handle(hdl -> convert(LocalFilepath, hdl), path)
+# The system tells where a handle is, which is where a path leads once every link has been followed
+Base.realpath(hdl::LocalFileHandle) = convert(LocalFilepath, hdl)
+Base.realpath(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(realpath, path)
 
 Base.pathof(hdl::LocalFileHandle) = if !iszero(stat(hdl).nlink) convert(LocalFilepath, hdl) end
 
-Base.cd(dir::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(cd, dir)
+Base.cd(dir::Path{LocalFileHandle}) = handle(cd, dir)
 
-function Base.cd(f::Function, dir::Union{LocalFilepath, LocalResource})
+function Base.cd(f::Function, dir::Path{LocalFileHandle})
     handle(LocalFilepath(pseudoself(PlatformPath))) do before
         cd(dir)
         try

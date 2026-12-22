@@ -597,11 +597,13 @@ function children end
 # Path standard type
 
 """
-    Path (alias for AbstractResolvable{<:AbstractFileHandle})
+    Path{H} (alias for AbstractResolvable{H <: AbstractFileHandle})
 
-Abstract type for paths that can be resolved to file handles.
+Abstract type for all that can be resolved to a file handle of type `H`: a
+path within a filesystem, a path from a handle, a directory entry, and a handle
+itself. `Path` alone is any of these, of any filesystem.
 """
-const Path = AbstractResolvable{<:AbstractFileHandle}
+const Path{H <: AbstractFileHandle} = AbstractResolvable{H}
 
 Base.read(path::Path) = open(read, path)
 Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)

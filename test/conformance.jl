@@ -225,6 +225,11 @@ function writing(root)
             @test read(at("a/new"), String) == "234"
             truncate(at("a/new"), 2)
             @test read(at("a/new"), String) == "23"
+            handle(at("a/new")) do file
+                @test thrown(() -> rm(file)) isa ArgumentError && thrown(() -> Base.rename(file, at("a/other"))) isa ArgumentError
+                @test write(file, "32") == 2 && read(file, String) == "32" == read(at("a/new"), String) && write(file, "23") == 2
+                root isa FilePath && @test thrown(() -> realpath(file).path == realpath(at("a/new")).path || error("A handle is elsewhere")) isa Union{Nothing, UnsupportedOperation}
+            end
             before = mtime(at("a/new"))
             touch(at("a/new"))
             @test mtime(at("a/new")) >= before
@@ -240,6 +245,37 @@ function writing(root)
             @test !ispath(at("copied")) && isfile(at("moved")) && !ispath(at("tree")) && read(at("grove/b/c/leaf"), String) == "leaf"
             @test thrown(() -> mv(at("moved"), at("a/new"))) isa Exception && isfile(at("moved")) && read(at("a/new"), String) == "23"
             @test thrown(() -> mv(at("missing"), at("other"))) isa MissingPath
+            mkdir(at("whole"))
+            handle(dir -> cp(joinpath(dir, parse(Paths.pathtype(root), ".")), at("whole"); force = true), at("a"))
+            @test names(children(at("whole"))) == names(children(at("a")))
+            rm(at("whole"); recursive = true)
+        end
+        @testset "what is listed, by its entry" begin
+            mkdir(at("listed"))
+            foreach(name -> write(at("listed/" * name), name), ("kept", "moved", "copied", "removed", "written"))
+            entry(listing, name) = only(entry for entry in listing if basename(entry) == name)
+            # while its directory is being listed, and once the listing has ended
+            for found in (name -> entry(children(at("listed")), name), name -> entry(collect(children(at("listed"))), name))
+                write(found("written"), "new")
+                @test read(found("written"), String) == "new" == read(at("listed/written"), String) && filesize(found("written")) == 3
+                truncate(found("written"), 1)
+                @test read(at("listed/written"), String) == "n" && touch(found("written")) isa Paths.Entry
+                @test cp(found("copied"), at("listed/copy")) == at("listed/copy") && read(at("listed/copy"), String) == "copied"
+                @test thrown(() -> cp(found("kept"), found("copy"))) isa Exception && read(at("listed/copy"), String) == "copied"
+                cp(found("kept"), found("copy"); force = true)
+                @test read(at("listed/copy"), String) == "kept" && isfile(found("kept"))
+                mv(found("moved"), at("listed/elsewhere"))
+                @test !ispath(at("listed/moved")) && read(found("elsewhere"), String) == "moved"
+                Base.rename(found("elsewhere"), at("listed/moved"))
+                rm(found("removed")); rm(found("copy"))
+                @test names(children(at("listed"))) == ["copied", "kept", "moved", "written"]
+                @test rm(found("kept")) isa Paths.Entry && thrown(() -> rm(at("listed/kept"))) isa MissingPath
+                write(at("listed/kept"), "kept"); write(at("listed/removed"), "removed"); write(at("listed/written"), "written")
+            end
+            mkdir(at("listed/dir")); write(at("listed/dir/inner"), "x")
+            dir = entry(children(at("listed")), "dir")
+            @test readdir(dir) == ["inner"] && thrown(() -> rm(dir)) isa Failure && rm(dir; recursive = true) === dir && !ispath(at("listed/dir"))
+            rm(at("listed"); recursive = true)
         end
         @testset "removing" begin
             rm(at("moved"))
