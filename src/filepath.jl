@@ -86,6 +86,9 @@ Base.joinpath(a::PlainPath, b::FilePath) =
 Base.:(==)(a::T, b::T) where {T <: FilePath} = a.fs === b.fs && a.path == b.path
 Base.hash(path::FilePath, h::UInt) = hash(path.path, hash(path.fs, h))
 
+Base.startswith(a::T, b::T) where {T <: FilePath} = a.fs === b.fs && startswith(a.path, b.path)
+Base.endswith(a::T, b::T) where {T <: FilePath} = a.fs === b.fs && endswith(a.path, b.path)
+
 # Filesystem operations
 
 const ActualPath = Union{FilePath, RelativePath}

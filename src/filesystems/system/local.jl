@@ -89,6 +89,17 @@ end
 
 const LocalResource = Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}
 
+# The system goes on giving a path for what has been removed: that will do for a message, but leads nowhere or elsewhere
+function Base.pathof(hdl::LocalFileHandle)
+    at = lastpath(hdl)
+    if samefile(lstat(at), stat(hdl)) at end
+end
+
+lastpath(path::LocalFilepath) = path
+lastpath(path::LocalRelpath) = joinpath(lastpath(path.parent), path.path)
+lastpath(entry::Entry{LocalFileHandle}) = lastpath(joinpath(entry))
+
+Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = @something pathof(hdl) failed("locate", lastpath(hdl), Libc.ENOENT)
 Base.convert(::Type{LocalFilepath}, path::LocalRelpath) = joinpath(convert(LocalFilepath, path.parent), path.path)
 Base.convert(::Type{LocalFilepath}, entry::Entry{LocalFileHandle}) = convert(LocalFilepath, joinpath(entry))
 Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
@@ -106,9 +117,7 @@ Base.abspath(path::Union{LocalRelpath, Entry{LocalFileHandle}}) = convert(LocalF
 
 # The system tells where a handle is, which is where a path leads once every link has been followed
 Base.realpath(hdl::LocalFileHandle) = convert(LocalFilepath, hdl)
-Base.realpath(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(realpath, path)
-
-Base.pathof(hdl::LocalFileHandle) = if !iszero(stat(hdl).nlink) convert(LocalFilepath, hdl) end
+Base.realpath(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(lastpath, path)
 
 Base.cd(dir::Path{LocalFileHandle}) = handle(cd, dir)
 
@@ -125,5 +134,6 @@ end
 
 # A relative path is made absolute, so that what is listed can still be found once the working directory has changed
 directory(fs::LocalFilesystem, path::PlatformPath) = abspath(FilePath(fs, path))
-Base.print(io::IO, resource::LocalResource) = print(io, String(resource))
-Base.arg_gen(resource::LocalResource) = [String(resource)]
+Base.print(io::IO, resource::LocalResource) = print(io, lastpath(resource))
+Base.arg_gen(resource::Union{LocalFilepath, LocalResource}) = [String(resource)]
+Base.cconvert(::Type{Cstring}, path::LocalFilepath) = String(path)

@@ -237,7 +237,7 @@ function finalpath(fd::WindowsRawSocket)
     path
 end
 
-Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = LocalFilepath(WindowsPath(finalpath(hdl)))
+lastpath(hdl::LocalFileHandle) = LocalFilepath(WindowsPath(finalpath(hdl)))
 
 function cwd()
     buf = Vector{UInt16}(undef, 261)

@@ -64,12 +64,12 @@ function cwd()
     kernelpath(GC.@preserve buf unsafe_string(pointer(buf)))
 end
 
-Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = (checkopen(hdl); descriptorpath(hdl.fd))
+lastpath(hdl::LocalFileHandle) = (checkopen(hdl); descriptorpath(hdl.fd))
 
 function Base.show(io::IO, hdl::LocalFileHandle)
     show(io, handle)
     print(io, '(')
-    show(io, convert(LocalFilepath, hdl))
+    show(io, lastpath(hdl))
     print(io, ')')
 end
 
@@ -99,6 +99,7 @@ end
 const STREAM_NAME = "<LocalFilesystem>" # spares `fdio` formatting a name from the descriptor
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
+    checkopen(hdl)
     flags = openflags(; kwargs...)
     own = hdl.flags != flags
     fd = if own reopen(hdl, flags).fd else hdl.fd end

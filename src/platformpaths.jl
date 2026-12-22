@@ -140,6 +140,9 @@ rootprefix(::Type{PosixPath}, path::AbstractString) = SubString(path, 1, Int(sta
 # Without a drive, a leading separator is still a root: that of whichever drive is current
 function rootprefix(::Type{WindowsPath}, path::AbstractString)
     drive = windowsdrive(path)
+    after = ncodeunits(drive) + 1
+    endswith(drive, ':') && after <= ncodeunits(path) && codeunit(path, after) ∉ (UInt8('\\'), UInt8('/')) &&
+        throw(ArgumentError("Cannot make a path of $(repr(path)), which is relative to the working directory of drive $drive. Put a separator after the drive if it is to be from its root."))
     isempty(drive) || return drive
     SubString(path, 1, Int(startswith(path, ('\\', '/'))))
 end

@@ -212,6 +212,7 @@ function writing(root)
             @test isdir(at("made")) && isdir(at("a/b/c")) && isempty(collect(children(at("made"))))
             @test thrown(() -> mkdir(at("made"))) isa ExistingPath && thrown(() -> mkdir(at("no/such"))) isa MissingPath
             write(at("a/new"), "one")
+            @test thrown(() -> mkpath(at("a/new"))) isa ExistingPath && read(at("a/new"), String) == "one"
             @test read(at("a/new"), String) == "one"
             write(at("a/new"), "2")
             @test read(at("a/new"), String) == "2" && filesize(at("a/new")) == 1
@@ -251,6 +252,13 @@ function writing(root)
             @test !ispath(at("copied")) && isfile(at("moved")) && !ispath(at("tree")) && read(at("grove/b/c/leaf"), String) == "leaf"
             @test thrown(() -> mv(at("moved"), at("a/new"))) isa Exception && isfile(at("moved")) && read(at("a/new"), String) == "23"
             @test thrown(() -> mv(at("missing"), at("other"))) isa MissingPath
+            if isnothing(thrown(() -> hardlink(at("a/new"), at("a/same")))) # to rename one name of a file to another of it does nothing
+                if samefile(stat(at("a/new")), stat(at("a/same")))
+                    Base.rename(at("a/new"), at("a/same"))
+                    @test isfile(at("a/new")) && isfile(at("a/same"))
+                end
+                rm(at("a/same"))
+            end
             mkdir(at("whole"))
             handle(dir -> cp(joinpath(dir, parse(Paths.pathtype(root), ".")), at("whole"); force = true), at("a"))
             @test names(children(at("whole"))) == names(children(at("a")))

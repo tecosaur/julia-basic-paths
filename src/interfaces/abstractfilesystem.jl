@@ -49,7 +49,7 @@ the filesystem `F`.
 
 ## AbstractFilesystem Interface
 
-The interface has four layers, of which only the first is required. Each is
+The interface has five parts, of which only the first is required. Each is
 implemented for a `base` and a pure `path` beneath it, where `base` is either
 the filesystem itself (resolving `path` as the filesystem would, from its root)
 or a handle to a directory within it (resolving the relative `path` from there).
@@ -176,7 +176,8 @@ Without them, `lstat` is `stat`. Like `stat`,
 Code written against this interface should not assume more than it promises.
 Directories may be implicit, existing only as the prefix of what they contain:
 `mkdir` may then do nothing, and an empty directory may not be representable.
-`children` may be unsupported. `rename` is atomic where it is implemented at all.
+`children` may be unsupported. `rename` is atomic, but for a filesystem that says
+it is not, as a [`CopyOnWriteFilesystem`](@ref) does.
 
 A handle refers to a resource in whatever way its filesystem has. One that is a
 descriptor goes on referring to a file that is renamed, and to one that is
@@ -497,7 +498,9 @@ function removetree(base::FilesystemBase, path::P) where {P <: AbstractPath}
 end
 
 function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0o777)
-    ispath(stat(base, path)) && return
+    st = stat(base, path)
+    isdir(st) && return
+    ispath(st) && failed("mkpath", path, Libc.EEXIST)
     above = parent(path)
     isnothing(above) || mkpath(base, above; mode)
     try
@@ -606,6 +609,9 @@ path within a filesystem, a path from a handle, a directory entry, and a handle
 itself. `Path` alone is any of these, of any filesystem.
 """
 const Path{H <: AbstractFileHandle} = AbstractResolvable{H}
+
+Base.arg_gen(path::Path) =
+    throw(ArgumentError("Cannot pass $path to a command, which cannot see into a $(nameof(typeof(filesystem(path)))). Copy it to a local path, or pipe its contents."))
 
 Base.read(path::Path) = open(read, path)
 Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)

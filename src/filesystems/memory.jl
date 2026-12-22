@@ -484,7 +484,7 @@ function Base.rename(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topa
         replaced = get(members(todir), toname, nothing)
         if !isnothing(replaced)
             replace || failed("rename", topath, Libc.EEXIST)
-            replaced === node && return
+            replaced.inode === node.inode && return # as POSIX has it, for two names of the one file too
             if isdirectory(replaced)
                 isdirectory(node) || failed("rename", topath, Libc.EISDIR)
                 isempty(members(replaced)) || failed("rename", topath, Libc.ENOTEMPTY)

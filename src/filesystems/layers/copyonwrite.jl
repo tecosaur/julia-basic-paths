@@ -10,7 +10,8 @@ its removal in `delta` (see [`UnionFilesystem`](@ref)). `delta` may itself be
 read-only, as a layer of an image is over those beneath it.
 
 Renaming a directory that has a part in `base` is refused as `EXDEV`, as it
-would need the whole of it copied: `mv` does so.
+would need the whole of it copied: `mv` does so. Renaming a file of `base` is
+not atomic: it is copied, renamed, and its removal recorded, one after another.
 """
 struct CopyOnWriteFilesystem{P <: PlainPath{Unhandleable}, B <: AbstractFilesystem, D <: AbstractFilesystem} <:
        UnionFilesystem{PathHandle{CopyOnWriteFilesystem{P, B, D}, P}}

@@ -30,9 +30,13 @@ const AbstractResolvable{H <: AbstractHandle} = _AbstractResolvable{AbstractHand
 
 Resolve `x` into a handle of type `H`.
 
-If `x` is already an `AbstractHandle`, it is returned unmodified.
+If `x` is already an `AbstractHandle`, it is returned unmodified. What it can
+do was settled when it was taken, so options for it are an `ArgumentError`.
 """
-function handle(h::AbstractHandle) h end
+function handle(h::AbstractHandle; options...)
+    isempty(options) || throw(ArgumentError("Cannot take a handle with $(join(keys(options), ", ", " and ")) from $h, which is already a handle. Take it from a path."))
+    h
+end
 
 """
     handle(f::Function, x::AbstractResolvable; kwargs...)
@@ -49,7 +53,7 @@ function handle(f::Function, x::AbstractResolvable; kwargs...)
     end
 end
 
-handle(f::Function, hdl::AbstractHandle) = f(hdl)
+handle(f::Function, hdl::AbstractHandle; options...) = f(handle(hdl; options...))
 
 """
     Unhandleable <: AbstractHandle

@@ -355,6 +355,10 @@ end
     @test String(W("a/b\\..\\c")) == "a\\c"
     @test String(W("//server/share/x/../y")) == "\\\\server\\share\\y"
     @test_throws Paths.InvalidSegment W("C:/a/CON")
+    for text in ("C:foo", "C:foo\\bar", "C:..", "\\\\?\\C:foo") # from the working directory of the drive
+        @test_throws "working directory of drive" W(text)
+        @test_throws "working directory of drive" Paths.steps(W, text)
+    end
     @test W(SubString("C:/a/../b")) === W("C:\\b")
     @test splitdrive(W("C:/a/b")) == ("C:", W("a/b"))
     @test splitdrive(W("a/b")) == ("", W("a/b"))
@@ -2061,6 +2065,53 @@ POSIX && @testset "the examples run" begin
     @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
 end
 
+@testset "a path stays within its filesystem" begin
+    a, b = Paths.root(Paths.MemoryFilesystem()), Paths.root(Paths.MemoryFilesystem())
+    write(p"$a/x", "x")
+    @test startswith(p"$a/x", a) && a < p"$a/x" && endswith(p"$a/x", p"$a/x")
+    @test !startswith(p"$a/x", b) && !startswith(a, b) && !(b < p"$a/x") && !(a < b) && !(b < a) && !endswith(p"$a/x", p"$b/x")
+    # A command, or a C function, would look for it in the local filesystem
+    @test_throws "cannot see" `cat $(p"$a/x")`
+    @test_throws "cannot see" `cat $(handle(p"$a/x"))`
+    @test_throws "cannot see" `cat $(first(Paths.children(a)))`
+    @test_throws "cannot see" `cat $(Paths.root(Paths.ReadOnlyFilesystem(Paths.filesystem(a))))`
+    @test_throws Exception @ccall strlen(p"$a/x"::Cstring)::Csize_t
+    @test `cat $(P("/x"))` == `cat /x` && @ccall(strlen(P("/x")::Cstring)::Csize_t) == 2
+    POSIX && mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, realpath(tmp))
+        write(p"$dir/f", "x"); hardlink(p"$dir/f", p"$dir/other"); mkdir(p"$dir/d")
+        held, within = handle(p"$dir/f"), handle(p"$dir/d")
+        @test `cat $(p"$dir/f") $held $within $(p"$within/g")` == `cat $tmp/f $tmp/f $tmp/d $tmp/d/g`
+        @test @ccall(strlen(p"$dir/f"::Cstring)::Csize_t) == ncodeunits(String(p"$dir/f"))
+        rm(p"$dir/f"); rm(p"$dir/d") # the file has a name still, but not the one that the handle was taken by
+        @test isnothing(pathof(held)) && isnothing(pathof(within))
+        for gone in (held, within, p"$within/g")
+            @test_throws Paths.MissingPath `cat $gone`
+            @test_throws Paths.MissingPath realpath(gone)
+            @test !isempty(sprint(print, gone)) # which a message can still name
+        end
+    end
+end
+
+@testset "a handle is what it was taken as" begin
+    memory = Paths.root(Paths.MemoryFilesystem())
+    write(p"$memory/f", "x")
+    held = handle(p"$memory/f")
+    @test handle(held) === held && handle(identity, held) === held
+    @test_throws "already a handle" handle(held; write = true)
+    @test_throws "already a handle" handle(identity, held; read = true)
+    mktempdir() do tmp
+        path = joinpath(parse(Paths.LocalFilepath, tmp), P("f"))
+        write(path, "x")
+        for options in ((;), (; read = true))
+            closed = handle(path; options...)
+            close(closed)
+            @test_throws "has been closed" open(closed; read = true)
+            @test_throws "has been closed" read(closed)
+        end
+    end
+end
+
 @testset "a handle gives its own file another name" begin
     function relinks(dir)
         write(p"$dir/first", "one")
@@ -2195,6 +2246,11 @@ end
     @testset "memory" Conformance.filesystem(memory())
     @testset "a jail of memory" Conformance.filesystem(Paths.root(Paths.JailedFilesystem(memory())))
     @testset "copy-on-write" Conformance.filesystem(Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))
+    @testset "a jail of copy-on-write" Conformance.filesystem(
+        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))))
+    @testset "a jail of filtered copy-on-write" Conformance.filesystem(
+        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.FilteredFilesystem(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))))))
+    @testset "a jail of merged" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.JailedFilesystem(Paths.root(Paths.MergedFilesystem(Paths.MemoryFilesystem(), fs)))); links))
     @testset "cached" Conformance.filesystem(Paths.root(Paths.CachedFilesystem(Paths.MemoryFilesystem(), memory())))
     @testset "counting" Conformance.filesystem(Paths.root(Paths.CountingFilesystem(Paths.MemoryFilesystem())))
     @testset "copy-on-write over what is there" begin
@@ -2220,8 +2276,3 @@ end
     end
 end
 
-    @testset "a jail of copy-on-write" Conformance.filesystem(
-        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))))
-    @testset "a jail of filtered copy-on-write" Conformance.filesystem(
-        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.FilteredFilesystem(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))))))
-    @testset "a jail of merged" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.JailedFilesystem(Paths.root(Paths.MergedFilesystem(Paths.MemoryFilesystem(), fs)))); links))
