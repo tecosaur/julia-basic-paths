@@ -78,11 +78,7 @@ function PosixPath(components::AbstractVector{<:AbstractString})
     PosixPath(join(components, '/'))
 end
 
-Base.@assume_effects :foldable function PosixPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(PosixPath, path)); separators = separators(PosixPath),
-                                                validate = segment -> validate_path(PosixPath, segment, false))
-    PosixPath(GenericPlainPath{PosixPath}(data, rootsep, lastsep))
-end
+Base.@assume_effects :foldable PosixPath(path::String) = PosixPath(parsepath(PosixPath, path, ncodeunits(rootprefix(PosixPath, path))))
 
 Base.parse(::Type{PosixPath}, path::AbstractString) = PosixPath(path)
 
@@ -123,11 +119,7 @@ function WindowsPath(components::AbstractVector{<:AbstractString})
     WindowsPath(join(components, '\\'))
 end
 
-Base.@assume_effects :foldable function WindowsPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(WindowsPath, path)); separators = separators(WindowsPath),
-                                                validate = segment -> validate_path(WindowsPath, segment, false))
-    WindowsPath(GenericPlainPath{WindowsPath}(data, rootsep, lastsep))
-end
+Base.@assume_effects :foldable WindowsPath(path::String) = WindowsPath(parsepath(WindowsPath, path, ncodeunits(rootprefix(WindowsPath, path))))
 
 windowsdrive(path::AbstractString) = something(match(WINDOWS_DRIVE_RE, path).captures[1])
 
@@ -189,29 +181,26 @@ The root that `text` starts from, if it has one, and the names after it in the
 order that a filesystem walks them. Unlike the segments of a path, each `..`
 is where it was written.
 """
-function steps(::Type{P}, text::String) where {P <: PlainPath}
+@inline function steps(::Type{P}, text::String) where {P <: PlainPath}
     prefix = rootprefix(P, text)
     if isempty(prefix) nothing else parse(P, prefix) end, Names{P}(text, ncodeunits(prefix) + 1)
 end
 
 """
-    parsepath(path::String, rootlen::Int; separators, validate, pseudoself = ".", pseudoparent = "..")
-        -> (; data::String, rootsep::Int, lastsep::Int)
+    parsepath(::Type{P<:PlainPath}, path::String, rootlen::Int) -> GenericPlainPath{P}
 
-Parse `path` into the fields of a normalised `GenericPlainPath`, with its first
-`rootlen` bytes taken as its root.
+Parse `path` as a `P`, with its first `rootlen` bytes taken as its root.
 
-Any of `separators` is accepted in `path`; the result uses the first only,
-contains no empty or `pseudoself` segments nor trailing separator, and has
-`pseudoparent` segments collapsed against the segments before them (or the
-root, which is a fixed point). Each remaining segment is passed to `validate`.
-An empty result becomes `pseudoself`.
+Any of `separators(P)` is accepted in `path`. The result uses the first only,
+has no empty or `pseudoself` segments nor trailing separator, and has each
+`pseudoparent` collapsed against the segment before it (or the root, which is a
+fixed point). Each remaining segment is checked with `validate_path`. A `path`
+that comes to nothing is `pseudoself`.
 
-When `path` is already normalised, it is used as `data` without copying.
+When `path` is already normalised, it is used without copying.
 """
-function parsepath(path::String, rootlen::Int; separators::Tuple{Vararg{Char}}, validate::F,
-                   pseudoself::String = ".", pseudoparent::String = "..") where {F}
-    sepbytes = map(UInt8, separators)
+function parsepath(::Type{P}, path::String, rootlen::Int) where {P <: PlainPath}
+    here, up, sepbytes = pseudoself(P), pseudoparent(P), map(UInt8, separators(P))
     sep = first(sepbytes)
     rootsep = if iszero(rootlen) 0 else rootlen + (codeunit(path, rootlen) ∉ sepbytes) end
     function materialise(n::Int)
@@ -229,16 +218,16 @@ function parsepath(path::String, rootlen::Int; separators::Tuple{Vararg{Char}}, 
         j = something(findnext(in(sepbytes), codeunits(path), i), ncodeunits(path) + 1)
         segment, segstart = Base.raw_substring(path, i, j - i), i
         i = j + 1
-        if isempty(segment) || segment == pseudoself
+        if isempty(segment) || segment == here
             continue
-        elseif segment == pseudoparent
+        elseif segment == up
             if n > max(rootlen, parentsend)
                 n = max(something(findprev(==(sep), codeunits(out), n), 1) - 1, rootlen)
                 continue
             end
             iszero(rootlen) || continue
         else
-            validate(segment)
+            validate_path(P, segment, false)
         end
         needsep = n > 0 && codeunit(out, n) != sep
         start = n + needsep + 1
@@ -251,9 +240,7 @@ function parsepath(path::String, rootlen::Int; separators::Tuple{Vararg{Char}}, 
             needsep && GC.@preserve out unsafe_store!(pointer(out, n + 1), sep)
             n = start + Base.__unsafe_string!(out, segment, start) - 1
         end
-        segment == pseudoparent && (parentsend = n)
+        segment == up && (parentsend = n)
     end
-    data = if iszero(n) pseudoself elseif n == ncodeunits(out) out else GC.@preserve out unsafe_string(pointer(out), n) end
-    lastsep = something(findlast(==(sep), codeunits(data)), 0)
-    (; data, rootsep, lastsep = if lastsep > rootsep lastsep else 0 end)
+    GenericPlainPath{P}(if iszero(n) something(here, "") elseif n == ncodeunits(out) out else GC.@preserve out unsafe_string(pointer(out), n) end, rootsep)
 end

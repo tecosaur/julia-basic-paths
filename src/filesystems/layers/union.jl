@@ -99,36 +99,25 @@ function Reached(fs::UnionFilesystem, above::Layers, dir::P, name::Union{String,
 end
 
 """
-    canonical(fs::UnionFilesystem, path::P, follow::Bool) -> Reached{P}
+    canonical(fs::UnionFilesystem, path::Union{PlainPath, String}, follow::Bool, [from::Reached]) -> Reached
 
-Where `path` leads within `fs` through its symbolic links, the last
-component's included if `follow`. Only the last component may not exist.
+Where `path`, or the text of a link, leads within `fs` through its symbolic
+links, the last component's included if `follow`. Only the last component may
+not exist. What is relative leads on from the directory `from`.
 """
-function canonical(fs::UnionFilesystem, path::PlainPath, follow::Bool)
-    from = root(path)
-    isnothing(from) && throw(ArgumentError("Cannot resolve the relative path $path within a $(nameof(typeof(fs))). Use an absolute path."))
-    canonical(fs, Reached(fs, from), path, follow, 0)
-end
-
-function canonical(fs::UnionFilesystem, from::Reached{P}, path::P, follow::Bool, hops::Int) where {P <: PlainPath}
-    rooted = isabsolute(path)
-    start = if rooted Reached(fs, something(root(path))) else from end
-    canonical(fs, start, Iterators.drop(path, Int(rooted)), path, follow, hops)
-end
-
-# By the text of a link, in which a `..` is where it was written
-function canonical(fs::UnionFilesystem, from::Reached{P}, text::String, follow::Bool, hops::Int) where {P <: PlainPath}
-    top, names = steps(P, text)
-    canonical(fs, if isnothing(top) from else Reached(fs, top) end, names, text, follow, hops)
-end
-
-function canonical(fs::UnionFilesystem, here::Reached{P}, names, path, follow::Bool, hops::Int) where {P <: PlainPath}
+function canonical(fs::UnionFilesystem{PathHandle{F, P}}, path::Union{P, String}, follow::Bool,
+                   from::Union{Reached{P}, Nothing} = nothing, hops::Int = 0) where {F, P}
     hops > MAX_SYMLINK_HOPS && failed("resolve", path, Libc.ELOOP)
+    top, names = steps(P, String(path))
+    here::Reached{P} = if !isnothing(top)
+        Reached(fs, top)
+    else
+        @something from throw(ArgumentError("Cannot resolve the relative path $path within a $(nameof(typeof(fs))). Use an absolute path."))
+    end
     coming = iterate(names)
     while !isnothing(coming)
         name, state = coming
         coming = iterate(names, state)
-        name == pseudoself(P) && continue
         if name == pseudoparent(P)
             here = canonical(fs, something(parent(here.path), here.path), false)
             continue
@@ -138,7 +127,7 @@ function canonical(fs::UnionFilesystem, here::Reached{P}, names, path, follow::B
             last || failed("resolve", path, Libc.ENOENT)
             next
         elseif islink(next.st) && (follow || !last)
-            canonical(fs, here, member(linktext, fs, next.holder, next.path), true, hops + 1)
+            canonical(fs, member(linktext, fs, next.holder, next.path), true, here, hops + 1)
         elseif isdir(next.st) || last
             next
         else
@@ -201,19 +190,17 @@ end
 # Directory entries
 
 """
-    Listed{F, P} <: AbstractFileHandle
+    Listed{F, P} <: PathBacked{F, Listed{F, P}}
 
 A directory of a union as it was when listed: where it was reached, and so
 which members make it up. Its entries are looked for in those members alone,
-by name. It is a handle to list from and no more: `handle` of a path in a
-union gives a `PathHandle`.
+by name. `handle` of a path in a union gives a `PathHandle`.
 """
-struct Listed{F <: UnionFilesystem, P <: PlainPath} <: AbstractFileHandle{F, Listed{F, P}}
+struct Listed{F <: UnionFilesystem, P <: PlainPath} <: PathBacked{F, Listed{F, P}}
     fs::F
     reached::Reached{P}
 end
 
-filesystem(listed::Listed) = listed.fs
 Base.pathof(listed::Listed) = FilePath(listed.fs, listed.reached.path)
 
 found(listed::Listed, name::PlainPath) = Reached(listed.fs, listed.reached.below, listed.reached.path, String(name))
@@ -223,25 +210,6 @@ Base.lstat(listed::Listed, name::PlainPath) = found(listed, name).st
 function Base.stat(listed::Listed, name::PlainPath)
     reached = found(listed, name)
     if islink(reached.st) stat(listed.fs, reached.path) else reached.st end
-end
-
-# All else of a name in the directory is asked of the union, by the path of that name
-located(listed::Listed, name::PlainPath) = listed.fs, joinpath(listed.reached.path, name)
-
-for f in (:handle, :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable), :(Base.mkdir), :(Base.touch), :(Base.rm), :removetree)
-    @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(located(listed, name)...; kwargs...)
-end
-
-Base.symlink(target::String, listed::Listed, name::PlainPath) = symlink(target, located(listed, name)...)
-
-for (f, arguments) in METADATA
-    @eval $f(listed::Listed, name::PlainPath, $(arguments...)) = $f(located(listed, name)..., $(map(argument -> first(argument.args), arguments)...))
-end
-
-for f in (:(Base.rename), :(Base.hardlink))
-    @eval $f(listed::Listed, name::PlainPath, tobase::Union{UnionFilesystem, Listed}, topath::PlainPath; kwargs...) =
-        $f(located(listed, name)..., located(tobase, topath)...; kwargs...)
-    @eval $f(fs::UnionFilesystem, path::PlainPath, listed::Listed, name::PlainPath; kwargs...) = $f(fs, path, located(listed, name)...; kwargs...)
 end
 
 function children(listed::Listed, name::PlainPath)

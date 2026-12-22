@@ -42,26 +42,13 @@ Base.convert(::Type{P}, path::FilePath{<:Any, P}) where {P <: PlainPath{Unhandle
 validate_path(E::Type{<:InvalidSegment}, ::Type{<:FilePath{<:Any, P}}, segment::AbstractString, multipart::Bool = true) where {P} =
     validate_path(E, P, segment, multipart)
 
-function root(path::FilePath)
-    pure = root(path.path)
-    isnothing(pure) && return
-    FilePath(path.fs, pure)
-end
-
-function Base.parent(path::FilePath)
-    pure = parent(path.path)
-    isnothing(pure) && return
-    FilePath(path.fs, pure)
-end
-
 Base.joinpath(a::FilePath, b::PlainPath) = FilePath(a.fs, joinpath(a.path, b))
-
-withext(path::FilePath, ext::AbstractString) = FilePath(path.fs, withext(path.path, ext))
 
 function Base.relpath(path::FilePath, start::FilePath)
     path.fs === start.fs || throw(ArgumentError("Cannot express $path relative to $start: they are in different filesystems."))
     relpath(path.path, start.path)
 end
+
 Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
 function Base.joinpath(a::FilePath, b::FilePath)
@@ -71,9 +58,6 @@ function Base.joinpath(a::FilePath, b::FilePath)
                                    "if it should be reinterpreted within the first filesystem.")))
     FilePath(a.fs, joinpath(a.path, b.path))
 end
-
-joinname(dir::FilePath, name::Union{String, SubString{String}}) = FilePath(dir.fs, joinname(dir.path, name))
-joinname(dir::RelativePath, name::Union{String, SubString{String}}) = RelativePath(dir.parent, joinname(dir.path, name))
 
 # A path joined onto a handle is resolved from it
 Base.joinpath(dir::AbstractFileHandle, path::PlainPath{Unhandleable}, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} =
@@ -96,14 +80,18 @@ const ActualPath = Union{FilePath, RelativePath}
 base(path::FilePath) = path.fs
 base(path::RelativePath) = path.parent
 
-Base.basename(path::RelativePath) = basename(path.path)
 filesystem(path::RelativePath) = filesystem(path.parent)
 
-function Base.parent(path::RelativePath)
-    pure = parent(path.path)
-    isnothing(pure) && return
-    RelativePath(path.parent, pure)
-end
+# The pure path `pure` in place of that of `path`, from the same base
+rebased(path::FilePath, pure::PlainPath) = FilePath(path.fs, pure)
+rebased(path::RelativePath, pure::PlainPath) = RelativePath(path.parent, pure)
+rebased(::ActualPath, ::Nothing) = nothing
+
+root(path::FilePath) = rebased(path, root(path.path))
+Base.parent(path::ActualPath) = rebased(path, parent(path.path))
+Base.basename(path::ActualPath) = basename(path.path)
+withext(path::ActualPath, ext::AbstractString) = rebased(path, withext(path.path, ext))
+joinname(dir::ActualPath, name::PathText) = rebased(dir, joinname(dir.path, name))
 
 # `f` of the base that `x` is reached from, a filesystem or a handle, and its path from there. Each operation on a
 # path is written once in terms of this, which is all that a new kind of path has to give.
@@ -118,7 +106,7 @@ withbase(f, hdl::AbstractFileHandle, arguments...; kwargs...) =
 
 # Reading
 
-for f in (:handle, :(Base.stat), :(Base.lstat), :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+for f in (:handle, :linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(x::Path; kwargs...) = withbase($f, x; kwargs...)
 end
 
@@ -159,8 +147,8 @@ Base.readdir(dir::Path) = sort!(entrynames(children(dir)))
 Base.rename(src::Path, dst::Path; kwargs...) = (withbases(Base.rename, src, dst; kwargs...); dst)
 Base.truncate(x::Path, size::Integer) = (withbase(truncate, x, size); x)
 
-for (f, arguments) in METADATA
-    @eval $f(x::Path, $(arguments...)) = (withbase($f, x, $(map(argument -> first(argument.args), arguments)...)); x)
+for f in (:(Base.chmod), :(Base.chown), :utime)
+    @eval $f(x::Path, settings::Real...) = (withbase($f, x, settings...); x)
 end
 
 Base.write(x::Path, data) = open(io -> write(io, data), x; write = true, create = true, truncate = true)
@@ -229,8 +217,6 @@ end
 # Without inodes every entry reports zero, and those of two filesystems can be numbered alike
 sameentry(a::AbstractStatus, base, b::AbstractStatus, tobase) = filesystem(base) === filesystem(tobase) && samefile(a, b)
 
-Base.samefile(a::AbstractFileHandle, b::AbstractFileHandle) = sameentry(stat(a), a, stat(b), b)
-
 # Two equal paths refer to the same file, if it exists
 function Base.samefile(a::Path, b::Path)
     st = stat(a)
@@ -294,8 +280,8 @@ function whereabouts(hdl::AbstractFileHandle, text)
 end
 
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
-inside(inner::Path, outer::Path) =
-    inner isa FilePath && outer isa FilePath && inner.fs === outer.fs && inner.path != outer.path && startswith(inner.path, outer.path)
+inside(inner::P, outer::P) where {P <: FilePath} = outer < inner
+inside(::Path, ::Path) = false
 
 # `x` as it is reached from a handle on its directory, which still leads to it once that directory is moved
 function anchored(f, x::Path)
@@ -308,7 +294,7 @@ function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBa
     st = if follow_symlinks stat(base, path) else lstat(base, path) end
     if islink(st)
         text = linktext(base, path)
-        symlink(if path isa typeof(topath) text else String(convert(typeof(topath), parse(typeof(path), text))) end, tobase, topath)
+        symlink(tobase, topath, if path isa typeof(topath) text else String(convert(typeof(topath), parse(typeof(path), text))) end)
     elseif isdir(st)
         !isnothing(into) && sameentry(st, base, into, tobase) &&
             throw(ArgumentError("Cannot copy a directory into itself: $path is where the copy is being made."))
@@ -352,23 +338,13 @@ Base.readlink(link::Path) = linkpath(() -> something(parent(link), link), pathty
 Base.readlink(hdl::AbstractFileHandle) =
     linkpath(() -> something(parent(@something pathof(hdl) failed("readlink", "", Libc.ENOENT))), pathtype(hdl), linktext(hdl))
 
-# Whether a `..` comes after a name in `names`, which is what a path cannot hold
-function dropsname(names::Names{P}) where {P}
-    named = false
-    for name in names
-        named && name == pseudoparent(P) && return true
-        named = name != pseudoparent(P)
-    end
-    false
-end
-
 # The path that the `text` of a link in `dir()` leads to. A `..` after a name drops that name, unless the name is a
 # symbolic link to somewhere: the path then continues from the link's target.
 function linkpath(dir::F, ::Type{P}, text::String) where {F, P <: PlainPath}
-    up = pseudoparent(P)
-    (isnothing(up) || !occursin(up, text)) && return parse(P, text)
+    path, up = parse(P, text), pseudoparent(P)
+    (isnothing(up) || !occursin(up, text)) && return path
     from, names = steps(P, text)
-    dropsname(names) || return parse(P, text)
+    !isnothing(from) + count(Returns(true), names) == length(path) && return path # which has dropped none of them
     at = @something from P(pseudoself(P))
     for name in names
         if name != up
@@ -387,7 +363,7 @@ end
 function Base.symlink(target::PlainPath, link::Path)
     target isa pathtype(link) ||
         throw(ArgumentError("Cannot make $link a link to $target, a $(typeof(target)): paths there are of type $(pathtype(link))."))
-    withbase((base, path) -> symlink(String(target), base, path), link)
+    withbase(symlink, link, String(target))
     link
 end
 
@@ -409,10 +385,41 @@ filesystem can do this: it is an `UnsupportedOperation` where one cannot.
 Base.hardlink(src::Path, dst::Path) = (withbases(hardlink, src, dst); dst)
 Base.hardlink(src::AbstractFileHandle, dst::Path) = (withbase((tobase, topath) -> hardlink(src, tobase, topath), dst); dst)
 
-# A handle that is a path
+# Handles that are paths
 
 """
-    PathHandle{F, P <: PlainPath} <: AbstractFileHandle{F, PathHandle{F, P}}
+    PathBacked{F, H} <: AbstractFileHandle{F, H}
+
+Abstract type of a handle that is no more than a path within its filesystem,
+which `pathof` gives. An operation on it is that operation on that path, and
+one from it joins the path it is given on.
+"""
+abstract type PathBacked{F, H} <: AbstractFileHandle{F, H} end
+
+filesystem(hdl::PathBacked) = filesystem(pathof(hdl))
+
+forward(f::Fn, hdl::PathBacked, path::PlainPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} = withbase(f, joinpath(pathof(hdl), path), arguments...; kwargs...)
+forward(f::Fn, hdl::PathBacked, settings::Vararg{Real, N}; kwargs...) where {Fn, N} = withbase(f, pathof(hdl), settings...; kwargs...)
+Base.stat(hdl::PathBacked) = present(pathof(hdl))
+removetree(hdl::PathBacked, path::PlainPath) = withbase(removetree, joinpath(pathof(hdl), path))
+
+# Either end of a transfer may be such a handle
+located(fs::AbstractFilesystem, path::PlainPath) = fs, path
+located(hdl::PathBacked, path::PlainPath) = withbase(tuple, joinpath(pathof(hdl), path))
+
+const PathBase = Union{AbstractFilesystem, PathBacked}
+
+transfer(f::Fn, hdl::PathBacked, path::PlainPath, tobase::PathBase, topath::PlainPath; kwargs...) where {Fn} =
+    f(located(hdl, path)..., located(tobase, topath)...; kwargs...)
+transfer(f::Fn, fs::AbstractFilesystem, path::PlainPath, hdl::PathBacked, topath::PlainPath; kwargs...) where {Fn} =
+    f(fs, path, located(hdl, topath)...; kwargs...)
+copyfile(hdl::PathBacked, path::PlainPath, tobase::PathBase, topath::PlainPath) = copyfile(located(hdl, path)..., located(tobase, topath)...)
+copyfile(fs::AbstractFilesystem, path::PlainPath, hdl::PathBacked, topath::PlainPath) = copyfile(fs, path, located(hdl, topath)...)
+Base.hardlink(hdl::PathBacked, tobase::PathBase, topath::PlainPath) =
+    withbase(hardlink, pathof(hdl), located(tobase, topath)...)
+
+"""
+    PathHandle{F, P <: PlainPath} <: PathBacked{F, PathHandle{F, P}}
 
 A handle that is the filesystem `fs` and the full `path` of a resource within
 it, for filesystems that have no other way to refer to one.
@@ -431,7 +438,7 @@ struct KeyValueFilesystem <: AbstractFilesystem{PathHandle{KeyValueFilesystem, P
 end
 ```
 """
-struct PathHandle{F, P <: PlainPath{Unhandleable}} <: AbstractFileHandle{F, PathHandle{F, P}}
+struct PathHandle{F, P <: PlainPath{Unhandleable}} <: PathBacked{F, PathHandle{F, P}}
     fs::F
     path::P
     follow::Bool
@@ -441,44 +448,10 @@ PathHandle(fs, path) = PathHandle(fs, path, true)
 
 pathtype(::Type{<:AbstractFilesystem{PathHandle{F, P}}}) where {F, P} = P
 
-filesystem(hdl::PathHandle) = hdl.fs
+Base.pathof(hdl::PathHandle) = FilePath(hdl.fs, hdl.path)
 
 handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false,
        follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
     PathHandle(fs, path, follow)
 
-for f in (:(Base.lstat), :linktext, :(Base.open))
-    @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
-end
-
-Base.pathof(hdl::PathHandle) = FilePath(hdl.fs, hdl.path)
-
 Base.stat(hdl::PathHandle) = present(if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end, hdl.path)
-
-for (f, arguments) in METADATA
-    names = map(argument -> first(argument.args), arguments)
-    @eval $f(hdl::PathHandle, $(arguments...)) = $f(hdl.fs, hdl.path, $(names...))
-    @eval $f(hdl::PathHandle{F, P}, path::P, $(arguments...)) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path), $(names...))
-end
-
-for f in (:handle, :children, :(Base.stat), :(Base.lstat), :linktext, :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
-          :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
-end
-
-Base.symlink(target::String, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
-    symlink(target, hdl.fs, joinpath(hdl.path, path))
-
-Base.hardlink(hdl::PathHandle, tobase::FilesystemBase, topath::AbstractPath) = hardlink(hdl.fs, hdl.path, located(tobase, topath)...)
-
-# Operations with two ends, either of which may be a `PathHandle`
-
-located(fs::AbstractFilesystem, path::AbstractPath) = fs, path
-located(hdl::PathHandle, path::AbstractPath) = hdl.fs, joinpath(hdl.path, path)
-
-for f in (:(Base.rename), :(Base.hardlink), :copyfile)
-    @eval $f(hdl::PathHandle, path::AbstractPath, tobase::Union{AbstractFilesystem, PathHandle}, topath::AbstractPath; kwargs...) =
-        $f(hdl.fs, joinpath(hdl.path, path), located(tobase, topath)...; kwargs...)
-    @eval $f(fs::AbstractFilesystem, path::AbstractPath, hdl::PathHandle, topath::AbstractPath; kwargs...) =
-        $f(fs, path, hdl.fs, joinpath(hdl.path, topath); kwargs...)
-end

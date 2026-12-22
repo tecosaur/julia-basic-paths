@@ -195,34 +195,21 @@ end
 # Node lookup
 
 """
-    lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, [hops::Int]) -> Union{Node, Nothing}
+    lookup(fs::MemoryFilesystem, node::Node, path::Union{PosixPath, String}, [hops::Int]) -> Union{Node, Nothing}
 
-Walk `path` from `node`, following symbolic links in all but the final
+Walk `path`, or the text of a link, from `node`, following symbolic links in all but the final
 component, and return the node reached or `nothing` if a component is missing.
 
 Requires `fs.lock` to be held. Fails with `ENOTDIR` and `ELOOP`.
 """
-lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0) = lookup(fs, node, path, path, hops)
-
-# By the text of a link, in which a `..` is where it was written
-function lookup(fs::MemoryFilesystem, node::Node, text::String, hops::Int)
-    top, names = steps(PosixPath, text)
-    lookup(fs, if isnothing(top) node else fs.root end, names, text, hops)
-end
-
-function lookup(fs::MemoryFilesystem, node::Node, segments, path, hops::Int)
-    for segment in segments
-        segment == pseudoself(PosixPath) && continue
+function lookup(fs::MemoryFilesystem, node::Node, path::Union{PosixPath, String}, hops::Int = 0)
+    top, names = steps(PosixPath, String(path))
+    isnothing(top) || (node = fs.root)
+    for name in names
         dir = follow(fs, node, hops)
         isnothing(dir) && return
         isdirectory(dir) || failed("lookup", path, Libc.ENOTDIR)
-        node = if segment == "/"
-            fs.root
-        elseif segment == pseudoparent(PosixPath)
-            dir.parent
-        else
-            get(members(dir), segment, nothing)
-        end
+        node = if name == pseudoparent(PosixPath) dir.parent else get(members(dir), name, nothing) end
         isnothing(node) && return
     end
     node
@@ -241,7 +228,7 @@ end
 follow(::MemoryFilesystem, ::Nothing, hops::Int = 0) = nothing
 
 # What `path` leads to from `start`, through a final symbolic link when `followlink` is set, holding `fs.lock`
-function reach(fs::MemoryFilesystem, start::Node, path::PlainPath, followlink::Bool = true)
+function reach(fs::MemoryFilesystem, start::Node, path::PosixPath, followlink::Bool = true)
     node = lookup(fs, start, path)
     if followlink follow(fs, node) else node end
 end
@@ -504,21 +491,24 @@ end
 
 # Metadata
 
-function setmode!(fs::MemoryFilesystem, node::Node, mode::Integer)
-    @lock fs.lock begin
-        inode = live(node).inode
+function Base.chmod(hdl::MemoryFileHandle, mode::Integer)
+    checkopen(hdl)
+    @lock hdl.fs.lock begin
+        inode = live(hdl.node).inode
         inode.mode = inode.mode & 0o170000 | mode & 0o7777
         inode.ctime = time()
     end
     nothing
 end
 
-settime!(fs::MemoryFilesystem, node::Node, mtime::Real) = (@lock fs.lock live(node).inode.mtime = mtime; nothing)
+function utime(hdl::MemoryFileHandle, atime::Real, mtime::Real)
+    checkopen(hdl)
+    @lock hdl.fs.lock live(hdl.node).inode.mtime = mtime
+    nothing
+end
 
-Base.chmod(base::MemoryBase, path::PosixPath, mode::Integer) = setmode!(first(origin(base, path)), locate(base, path), mode)
-Base.chmod(hdl::MemoryFileHandle, mode::Integer) = (checkopen(hdl); setmode!(hdl.fs, hdl.node, mode))
-utime(base::MemoryBase, path::PosixPath, atime::Real, mtime::Real) = settime!(first(origin(base, path)), locate(base, path), mtime)
-utime(hdl::MemoryFileHandle, atime::Real, mtime::Real) = (checkopen(hdl); settime!(hdl.fs, hdl.node, mtime))
+Base.chmod(base::MemoryBase, path::PosixPath, mode::Integer) = chmod(handle(base, path), mode)
+utime(base::MemoryBase, path::PosixPath, atime::Real, mtime::Real) = utime(handle(base, path), atime, mtime)
 
 # Links
 
@@ -536,19 +526,19 @@ function Base.lstat(hdl::MemoryFileHandle, path::PosixPath)
     end
 end
 
-function Base.symlink(target::String, base::MemoryBase, path::PosixPath)
+function Base.symlink(base::MemoryBase, path::PosixPath, text::String)
     fs, start = origin(base, path)
-    @lock fs.lock create!(fs, start, path, target, S_IFLNK | 0o777)
+    @lock fs.lock create!(fs, start, path, text, S_IFLNK | 0o777)
     nothing
 end
 
-linktext(base::MemoryBase, path::PosixPath) = linktext(first(origin(base, path)), locate(base, path, false))
-linktext(hdl::MemoryFileHandle) = (checkopen(hdl); linktext(hdl.fs, hdl.node))
+linktext(base::MemoryBase, path::PosixPath) = linktext(handle(base, path; follow = false))
 
-function linktext(fs::MemoryFilesystem, node::Node)
-    target = @lock fs.lock live(node).inode.content
-    target isa String || failed("readlink", "", Libc.EINVAL)
-    target
+function linktext(hdl::MemoryFileHandle)
+    checkopen(hdl)
+    text = @lock hdl.fs.lock live(hdl.node).inode.content
+    text isa String || failed("readlink", "", Libc.EINVAL)
+    text
 end
 
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)

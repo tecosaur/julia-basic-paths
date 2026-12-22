@@ -551,7 +551,7 @@ end
 
 function makelink(mount::Mount{H, P}, parent::UInt64, body) where {H, P}
     name, target = split(String(body[1:findlast(iszero, body) - 1]), '\0')
-    symlink(String(target), node(mount, parent).handle, P(name))
+    symlink(node(mount, parent).handle, P(name), String(target))
     entered(mount, parent, P(name))
 end
 

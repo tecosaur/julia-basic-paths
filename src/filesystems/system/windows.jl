@@ -309,7 +309,6 @@ Base.stat(hdl::LocalFileHandle) = statinterpret(fileinformation(hdl))
 # Handles are opened on the reparse point itself, so `stat` is already `lstat`
 Base.islink(hdl::LocalFileHandle) = !iszero(fileinformation(hdl)[1] & FILE_ATTRIBUTE_REPARSE_POINT)
 
-Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
 
 # Opening IO streams
 
@@ -633,7 +632,7 @@ linktext(hdl::LocalFileHandle) = (checkopen(hdl); String(reparsetarget(hdl.fd)))
 # Windows itself drops a name with the `..` after it, as a path does
 Base.realpath(base::LocalBase, text::AbstractString) = realpath(directory(base, WindowsPath(text)))
 
-function Base.symlink(text::String, base::LocalBase, path::WindowsPath)
+function Base.symlink(base::LocalBase, path::WindowsPath, text::String)
     target = WindowsPath(text)
     directory = isdir(if isabsolute(target) stat(LocalFilesystem(), target) else stat(base, joinpath(something(parent(path), path), target)) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory

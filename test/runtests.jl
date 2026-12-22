@@ -223,7 +223,7 @@ end
     @test stat(p"$books/moby") isa Paths.FileStatus && isfile(p"$books/moby") && isdir(books) && !ispath(p"$books/nope") && !ispath(p"$books/moby/x")
     @test filesize(p"$books/moby") == 7 && mtime(p"$books/emma") == 7.5 && read(p"$books/emma", String) == "handsome" && readdir(books) == ["emma", "moby"]
     @test_throws Paths.MissingPath filesize(p"$books/nope")
-    @test filesize(handle(p"$books/moby")) == 7 && !samefile(handle(p"$books/moby"), handle(p"$books/moby"))
+    @test filesize(handle(p"$books/moby")) == 7 && samefile(handle(p"$books/moby"), handle(p"$books/moby"))
     @test mapreducepath(_ -> 0, filesize, +, books) == 15 && !ismount(books)
     cp(books, p"$memory/shelf")
     @test read(p"$memory/shelf/moby", String) == "call me" && readdir(p"$memory/shelf") == ["emma", "moby"]
@@ -980,7 +980,7 @@ Base.stat(::StubFilesystem, path::PosixPath) = stat(String(path))
     @test lstat(Paths.FilePath(fs, P("/"))).inode == lstat(fs, P("/")).inode == stat("/").inode
     @test isopen(StubHandle(fs)) && isnothing(close(StubHandle(fs)))
     @test !isreadonly(Paths.MemoryFilesystem()) && Paths.filesystem(fs) === fs
-    @test_throws MethodError handle(Paths.FilePath(fs, P("/a")))
+    @test_throws Paths.UnsupportedOperation handle(Paths.FilePath(fs, P("/a")))
 end
 
 struct KeyValueFilesystem <: Paths.AbstractFilesystem{Paths.PathHandle{KeyValueFilesystem, PosixPath}}
@@ -1789,11 +1789,12 @@ end
     @test isdir(C("/d")) && filesize(C("/d/f")) == 6
 end
 
-struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.LayerFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
+struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.PassthroughFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
     fs::F
     PlainRemovals(fs::F) where {H <: Paths.AbstractFileHandle, F <: Paths.AbstractFilesystem{H}} = new{F, H}(fs)
 end
 
+Paths.inner(layer::PlainRemovals) = layer.fs
 Base.rm(base::Paths.LayerBase{<:PlainRemovals}, path::Paths.AbstractPath) = rm(Paths.inner(base), path)
 
 @testset "operations that come from the rest" begin
@@ -2150,7 +2151,7 @@ end
         mkpath(p"$dir/elsewhere/deep"); mkpath(p"$dir/root"); write(p"$dir/elsewhere/target", "physical"); write(p"$dir/root/target", "lexical")
         symlink(P("../elsewhere/deep"), p"$dir/root/a")
         link = p"$dir/root/l"
-        symlink("a/../target", Paths.base(link), link.path)
+        symlink(Paths.base(link), link.path, "a/../target")
     end
     function follows(dir)
         @test read(p"$dir/root/l", String) == "physical" && realpath(p"$dir/root/l") == p"$dir/elsewhere/target"

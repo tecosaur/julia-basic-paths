@@ -136,9 +136,7 @@ touch(base, path)
 From `rename` comes `mv`, which copies and then removes where it cannot rename,
 and from `open` comes `truncate`.
 
-### Metadata
-
-```julia
+##```julia
 chmod(base, path, mode)
 chown(base, path, owner, group)
 utime(base, path, atime, mtime) # in seconds since the epoch
@@ -150,7 +148,7 @@ each also of a handle itself, as `chmod(handle, mode)`.
 
 ```julia
 lstat(base, path) :: AbstractStatus # of a symbolic link, not its target
-symlink(text::String, base, path)
+symlink(base, path, text::String)
 linktext(base, path) :: String
 hardlink(base, path, tobase, topath)
 hardlink(handle, tobase, topath) # another name for the file that a handle is of
@@ -193,26 +191,6 @@ pathtype(::AbstractResolvable{H}) where {H <: AbstractFileHandle} = pathtype(H)
 
 isabsolute(::AbstractFileHandle) = true
 
-for f in (:ispath,
-          :isdir,
-          :isfile,
-          :isfifo,
-          :ischardev,
-          :isblockdev,
-          :issocket,
-          :issetuid,
-          :issetgid,
-          :issticky,
-          :uperm,
-          :gperm,
-          :operm,
-          :filemode,
-          :filesize,
-          :mtime,
-          :ctime)
-    @eval (Base.$f)(path::AbstractFileHandle)  = ($f)(stat(path))
-end
-
 const FilesystemBase = Union{AbstractFilesystem, AbstractFileHandle}
 
 # Status
@@ -238,8 +216,10 @@ abstract type AbstractStatus end
 Base.ispath(st::AbstractStatus) = !iszero(filemode(st) & S_IFMT)
 Base.ctime(st::AbstractStatus) = mtime(st)
 
-for (f, kind) in ((:isdir, S_IFDIR), (:isfile, S_IFREG), (:islink, S_IFLNK), (:isfifo, S_IFIFO), (:issocket, S_IFSOCK),
-                  (:ischardev, S_IFCHR), (:isblockdev, S_IFBLK))
+const KINDS = (:isdir => S_IFDIR, :isfile => S_IFREG, :islink => S_IFLNK, :isfifo => S_IFIFO, :issocket => S_IFSOCK,
+               :ischardev => S_IFCHR, :isblockdev => S_IFBLK)
+
+for (f, kind) in KINDS
     @eval Base.$f(st::AbstractStatus) = filemode(st) & S_IFMT == $kind
 end
 
@@ -352,16 +332,22 @@ absent() = PosixStat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0)
 # Errors
 
 """
-    FilesystemError <: Exception
+    FilesystemError{Kind} <: Exception
 
-Abstract type of the ways an operation on a path fails that callers act on:
+The ways an operation on a path fails that callers act on:
 [`MissingPath`](@ref), [`ExistingPath`](@ref), [`UnsupportedOperation`](@ref)
 and [`PermissionDenied`](@ref). Any other failure is a `SystemError`.
 
 Each has the `operation` that failed, the `path` it was asked of, as text, and
 the `errnum` that the system gave or would have given.
 """
-abstract type FilesystemError <: Exception end
+struct FilesystemError{Kind} <: Exception
+    operation::String
+    path::String
+    errnum::Int32
+    FilesystemError{Kind}(operation::AbstractString, path, errnum::Integer = first(errnos(FilesystemError{Kind}))) where {Kind} =
+        new{Kind}(operation, string(path), errnum)
+end
 
 for (name, errnos, what) in ((:MissingPath, (:ENOENT, :ENOTDIR), "The path leads nowhere: nothing has that name, or a component of it is not a directory."),
                              (:ExistingPath, (:EEXIST,), "Something is already at the path, where the operation would make something new."),
@@ -373,18 +359,13 @@ for (name, errnos, what) in ((:MissingPath, (:ENOENT, :ENOTDIR), "The path leads
 
         $what The `errnum` is $(join(map(errno -> "`$errno`", errnos), " or ")).
         """)
-        struct $name <: FilesystemError
-            operation::String
-            path::String
-            errnum::Int32
-        end
-        $name(operation::AbstractString, path, errnum::Integer = Libc.$(first(errnos))) = $name(String(operation), string(path), Int32(errnum))
+        const $name = FilesystemError{$(QuoteNode(name))}
         errnos(::Type{$name}) = $(Expr(:tuple, map(errno -> :(Libc.$errno), errnos)...))
     end
 end
 
-function Base.showerror(io::IO, err::FilesystemError)
-    print(io, nameof(typeof(err)), ": ", err.operation)
+function Base.showerror(io::IO, err::FilesystemError{Kind}) where {Kind}
+    print(io, Kind, ": ", err.operation)
     isempty(err.path) || print(io, ' ', repr(err.path))
     print(io, ": ", Libc.strerror(err.errnum))
 end
@@ -392,7 +373,8 @@ end
 # Either kind of failure of a filesystem operation, each of which has an `errnum`
 const SystemFailure = Union{SystemError, FilesystemError}
 
-errorcode(err::SystemFailure) = err.errnum::Int32
+errorcode(err::FilesystemError) = err.errnum
+errorcode(err::SystemError) = err.errnum::Int32 # which Base leaves untyped
 
 """
     failure(operation, path, [errnum = Libc.errno()]) -> Exception
@@ -443,6 +425,7 @@ Base.isreadonly(::AbstractFilesystem) = false
 # The `errno` of a handle to what is no longer there, which Windows has no name for
 const ESTALE = @static if isdefined(Libc, :ESTALE) Libc.ESTALE else Int32(116) end
 
+unsupported(f::Fn, base::FilesystemBase, path) where {Fn <: Function} = unsupported(String(nameof(f)), base, path)
 unsupported(operation::String, base::FilesystemBase, path) =
     throw(UnsupportedOperation(operation, path, if isreadonly(filesystem(base)) Libc.EROFS else Libc.EOPNOTSUPP end))
 
@@ -451,18 +434,84 @@ unsupported(operation::String, base::FilesystemBase, path) =
 Base.isopen(::AbstractFileHandle) = true
 Base.close(::AbstractFileHandle) = nothing
 
-for (f, bit) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
-    @eval Base.$f(hdl::AbstractFileHandle) = !iszero(uperm(stat(hdl)) & $bit)
-    @eval Base.$f(base::FilesystemBase, path::AbstractPath) = !iszero(uperm(stat(base, path)) & $bit)
-end
-
 Base.close(::AbstractFilesystem) = nothing
 
-# Creating and modifying
+"""
+    utime(path::Path, atime::Real, mtime::Real)
 
-for f in (:mkdir, :touch, :rm)
-    @eval Base.$f(base::FilesystemBase, path::AbstractPath; kwargs...) = unsupported($(string(f)), base, path)
+Set the times at which `path` was last read and last modified, in seconds
+since the epoch.
+
+!!! note
+     Part of the [`AbstractFilesystem`](@ref) interface.
+"""
+function utime end
+
+# Each operation, for a filesystem with no method of its own for it
+
+handle(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(handle, base, path; kwargs...)
+children(base::FilesystemBase, path::AbstractPath) = forward(children, base, path)
+linktext(base::FilesystemBase, path::AbstractPath) = forward(linktext, base, path)
+Base.stat(base::FilesystemBase, path::AbstractPath) = forward(stat, base, path)
+Base.lstat(base::FilesystemBase, path::AbstractPath) = forward(lstat, base, path)
+Base.open(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(open, base, path; kwargs...)
+Base.isreadable(base::FilesystemBase, path::AbstractPath) = forward(isreadable, base, path)
+Base.iswritable(base::FilesystemBase, path::AbstractPath) = forward(iswritable, base, path)
+Base.isexecutable(base::FilesystemBase, path::AbstractPath) = forward(isexecutable, base, path)
+Base.mkdir(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(mkdir, base, path; kwargs...)
+Base.touch(base::FilesystemBase, path::AbstractPath) = forward(touch, base, path)
+Base.rm(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(rm, base, path; kwargs...)
+Base.symlink(base::FilesystemBase, path::AbstractPath, text::String) = forward(symlink, base, path, text)
+Base.chmod(base::FilesystemBase, path::AbstractPath, mode::Integer) = forward(chmod, base, path, mode)
+Base.chown(base::FilesystemBase, path::AbstractPath, owner::Integer, group::Integer) = forward(chown, base, path, owner, group)
+utime(base::FilesystemBase, path::AbstractPath, atime::Real, mtime::Real) = forward(utime, base, path, atime, mtime)
+
+linktext(hdl::AbstractFileHandle) = forward(linktext, hdl)
+Base.stat(hdl::AbstractFileHandle) = forward(stat, hdl)
+Base.lstat(hdl::AbstractFileHandle) = forward(lstat, hdl)
+Base.open(hdl::AbstractFileHandle; kwargs...) = forward(open, hdl; kwargs...)
+Base.isreadable(hdl::AbstractFileHandle) = forward(isreadable, hdl)
+Base.iswritable(hdl::AbstractFileHandle) = forward(iswritable, hdl)
+Base.isexecutable(hdl::AbstractFileHandle) = forward(isexecutable, hdl)
+Base.chmod(hdl::AbstractFileHandle, mode::Integer) = forward(chmod, hdl, mode)
+Base.chown(hdl::AbstractFileHandle, owner::Integer, group::Integer) = forward(chown, hdl, owner, group)
+utime(hdl::AbstractFileHandle, atime::Real, mtime::Real) = forward(utime, hdl, atime, mtime)
+
+Base.rename(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath; kwargs...) =
+    transfer(Base.rename, base, path, tobase, topath; kwargs...)
+Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath) =
+    transfer(hardlink, base, path, tobase, topath)
+
+"""
+    forward(f, base, path, arguments...; kwargs...)
+    forward(f, handle, settings...; kwargs...)
+
+Do the operation `f` of the interface on a `path` from `base`, or on what a
+`handle` is of, where there is no method of `f` for that kind of base.
+
+It is the one method to define for a kind of base that does the same with every
+operation, whatever that is: a [`PassthroughFilesystem`](@ref) asks the
+filesystem within, and a [`PathBacked`](@ref) handle its filesystem by path.
+For any other, `f` is done by way of `stat` if it can be, and is otherwise an
+[`UnsupportedOperation`](@ref).
+"""
+forward(f::Fn, base::FilesystemBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = fallback(f, base, path)
+forward(f::Fn, hdl::AbstractFileHandle, settings::Real...; kwargs...) where {Fn} = fallback(f, hdl)
+
+fallback(f::Fn, base::FilesystemBase, path...) where {Fn} = unsupported(f, base, something(path..., ""))
+fallback(::typeof(linktext), base::FilesystemBase, path...) = unsupported("readlink", base, something(path..., ""))
+fallback(::typeof(lstat), base::FilesystemBase, path...) = stat(base, path...)
+fallback(::typeof(isreadable), base::FilesystemBase, path...) = !iszero(uperm(stat(base, path...)) & 0x04)
+fallback(::typeof(iswritable), base::FilesystemBase, path...) = !iszero(uperm(stat(base, path...)) & 0x02)
+fallback(::typeof(isexecutable), base::FilesystemBase, path...) = !iszero(uperm(stat(base, path...)) & 0x01)
+
+# As `forward`, for an operation from one path to another. Between two filesystems it is `EXDEV`, whatever they support
+function transfer(f::Fn, base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath; kwargs...) where {Fn}
+    filesystem(base) === filesystem(tobase) || failed(String(nameof(f)), path, Libc.EXDEV)
+    fallback(f, base, path)
 end
+
+const MetadataSetter = Union{typeof(chmod), typeof(chown), typeof(utime)}
 
 # The names of the `entries` of a directory, read at once so that the listing holds nothing open on it after
 function entrynames(entries)
@@ -511,14 +560,6 @@ function Base.mkpath(base::FilesystemBase, path::AbstractPath; mode::Integer = 0
     nothing
 end
 
-# What a filesystem is asked to do between two paths that it does not: `EXDEV` where they are of two filesystems
-function unlinked(operation::String, base::FilesystemBase, path, tobase::FilesystemBase)
-    filesystem(base) === filesystem(tobase) || failed(operation, path, Libc.EXDEV)
-    unsupported(operation, base, path)
-end
-
-Base.rename(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath; kwargs...) = unlinked("rename", base, path, tobase)
-
 # The flags that the keyword arguments of `open` amount to, and whether they are to modify the file
 openoptions(; lock::Bool = true, mode::Integer = 0, exclusive::Bool = false, kwargs...) = Base.open_flags(; kwargs...)
 modifies(opts::NamedTuple) = opts.write || opts.create || opts.truncate || opts.append
@@ -529,29 +570,6 @@ Base.truncate(hdl::AbstractFileHandle, size::Integer) =
     open(io -> (truncate(io, size); nothing), hdl; write = true, create = false, truncate = false)
 
 # Metadata
-
-"""
-    utime(path::Path, atime::Real, mtime::Real)
-
-Set the times at which `path` was last read and last modified, in seconds
-since the epoch.
-
-!!! note
-     Part of the [`AbstractFilesystem`](@ref) interface.
-"""
-function utime end
-
-# Each operation that sets metadata, and its arguments after the base and path, or the handle
-const METADATA = (
-    (:(Base.chmod), (:(mode::Integer),)),
-    (:(Base.chown), (:(owner::Integer), :(group::Integer))),
-    (:utime, (:(atime::Real), :(mtime::Real))),
-)
-
-for (f, arguments) in METADATA
-    @eval $f(base::FilesystemBase, path::AbstractPath, $(arguments...)) = unsupported($(string(f)), base, path)
-    @eval $f(hdl::AbstractFileHandle, $(arguments...)) = unsupported($(string(f)), hdl, "")
-end
 
 """
     copyfile(base, path, tobase, topath)
@@ -575,17 +593,7 @@ function copyfile(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBa
     nothing
 end
 
-# Links
-
-Base.lstat(base::FilesystemBase, path::AbstractPath) = stat(base, path)
-Base.lstat(hdl::AbstractFileHandle) = stat(hdl)
-Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
-
-Base.symlink(::String, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
-linktext(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
-linktext(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
 Base.pathof(hdl::AbstractFileHandle) = unsupported("pathof", hdl, "")
-Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath) = unlinked("hardlink", base, path, tobase)
 Base.hardlink(hdl::AbstractFileHandle, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", hdl, "")
 
 """
@@ -597,7 +605,6 @@ not resolve to a directory.
 !!! note
      Part of the [`AbstractFilesystem`](@ref) interface.
 """
-function children end
 
 # Path standard type
 

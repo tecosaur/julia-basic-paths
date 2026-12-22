@@ -54,7 +54,7 @@ function copyup(fs::CopyOnWriteFilesystem, reached::Reached)
     reached.holder == DELTA && return
     raise(fs, parent(path))
     if islink(st)
-        symlink(linktext(fs.base, path), fs.delta, path)
+        symlink(fs.delta, path, linktext(fs.base, path))
     elseif isdir(st)
         mkdir(fs.delta, path)
     else
@@ -68,6 +68,13 @@ function vacant(fs::CopyOnWriteFilesystem, path::PlainPath)
     removed = present(fs.delta, whiteout(path))
     removed && rm(fs.delta, whiteout(path))
     removed
+end
+
+# Where in the delta something new goes for it to be at `path`, with way made for it, and whether something had been removed
+function fresh(fs::CopyOnWriteFilesystem, operation::String, path::PlainPath)
+    reached = canonical(fs, path, false)
+    ispath(reached.st) && failed(operation, path, Libc.EEXIST)
+    reached.path, vacant(fs, reached.path)
 end
 
 beneath(fs::CopyOnWriteFilesystem, reached::Reached) = BASE in reached.above && present(fs.base, reached.path)
@@ -91,11 +98,9 @@ function Base.open(fs::CopyOnWriteFilesystem, path::PlainPath; exclusive::Bool =
 end
 
 function Base.mkdir(fs::CopyOnWriteFilesystem, path::P; kwargs...) where {P <: PlainPath}
-    reached = canonical(fs, path, false)
-    ispath(reached.st) && failed("mkdir", path, Libc.EEXIST)
-    removed = vacant(fs, reached.path)
-    mkdir(fs.delta, reached.path; kwargs...)
-    removed && touch(fs.delta, joinpath(reached.path, P(OPAQUE)))
+    at, removed = fresh(fs, "mkdir", path)
+    mkdir(fs.delta, at; kwargs...)
+    removed && touch(fs.delta, joinpath(at, P(OPAQUE)))
     nothing
 end
 
@@ -132,28 +137,19 @@ end
 
 # Metadata
 
-for (f, arguments) in METADATA
-    @eval function $f(fs::CopyOnWriteFilesystem, path::PlainPath, $(arguments...))
-        reached = locate(fs, path)
-        copyup(fs, reached)
-        $f(fs.delta, reached.path, $(map(argument -> first(argument.args), arguments)...))
-    end
+function forward(f::Fn, fs::CopyOnWriteFilesystem, path::PlainPath, settings::Vararg{Real, N}) where {Fn <: MetadataSetter, N}
+    reached = locate(fs, path)
+    copyup(fs, reached)
+    f(fs.delta, reached.path, settings...)
 end
 
 # Links
 
-function Base.symlink(target::String, fs::CopyOnWriteFilesystem, path::PlainPath)
-    reached = canonical(fs, path, false)
-    ispath(reached.st) && failed("symlink", path, Libc.EEXIST)
-    vacant(fs, reached.path)
-    symlink(target, fs.delta, reached.path)
-end
+Base.symlink(fs::CopyOnWriteFilesystem, path::PlainPath, text::String) = symlink(fs.delta, first(fresh(fs, "symlink", path)), text)
 
 function Base.hardlink(fs::CopyOnWriteFilesystem, path::PlainPath, tofs::CopyOnWriteFilesystem, topath::PlainPath)
     fs === tofs || failed("hardlink", "", Libc.EXDEV)
-    from, to = locate(fs, path, false), canonical(fs, topath, false)
-    ispath(to.st) && failed("hardlink", topath, Libc.EEXIST)
+    from, (to, _) = locate(fs, path, false), fresh(fs, "hardlink", topath)
     copyup(fs, from)
-    vacant(fs, to.path)
-    hardlink(fs.delta, from.path, fs.delta, to.path)
+    hardlink(fs.delta, from.path, fs.delta, to)
 end

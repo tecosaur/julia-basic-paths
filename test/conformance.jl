@@ -111,7 +111,7 @@ function fixture(root)
     try
         for (name, target) in LINKS
             link = within(root, name)
-            symlink(target, Paths.base(link), link.path)
+            symlink(Paths.base(link), link.path, target)
         end
         true
     catch err

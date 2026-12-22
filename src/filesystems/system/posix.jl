@@ -48,11 +48,7 @@ function reopen(hdl::LocalFileHandle, flags::Integer)
 end
 
 # A path as the kernel gives it: absolute, and already in the form that a `PosixPath` keeps
-function kernelpath(path::String)
-    lastsep = something(findlast(==(separatorbyte(PosixPath)), codeunits(path)), 0)
-    LocalFilepath(PosixPath(GenericPlainPath{PosixPath}(path, 1, ifelse(lastsep > 1, lastsep, 0))))
-end
-
+kernelpath(path::String) = LocalFilepath(PosixPath(GenericPlainPath{PosixPath}(path, 1)))
 descriptorpath(fd::RawFD) = kernelpath(handlepath(fd))
 
 function cwd()
@@ -142,30 +138,6 @@ function statat(dirfd::RawFD, name, flags::Integer)
 end
 
 Base.stat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, 0)
-
-Base.samefile(a::LocalFileHandle, b::LocalFileHandle) = samefile(stat(a), stat(b))
-
-for f in Symbol[
-    :ispath,
-    :isdir,
-    :isfile,
-    :isfifo,
-    :ischardev,
-    :isblockdev,
-    :issocket,
-    :issetuid,
-    :issetgid,
-    :issticky,
-    :uperm,
-    :gperm,
-    :operm,
-    :filemode,
-    :filesize,
-    :mtime,
-    :ctime,
-]
-    @eval Base.$f(hdl::LocalFileHandle) = $f(stat(hdl))
-end
 
 # Directory iterator
 
@@ -332,8 +304,8 @@ end
 
 Base.lstat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW)
 
-Base.symlink(target::String, base::LocalBase, path::PosixPath) =
-    checked("symlink", path, @ccall gc_safe = true symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
+Base.symlink(base::LocalBase, path::PosixPath, text::String) =
+    checked("symlink", path, @ccall gc_safe = true symlinkat(text::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
 linktext(base::LocalBase, path::PosixPath) = readlinkat(dirfd(base), path)
 linktext(hdl::LocalFileHandle) = handlelink(dirfd(hdl))

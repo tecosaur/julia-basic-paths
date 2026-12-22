@@ -1,5 +1,5 @@
 """
-    JailedFilesystem(root::Path) <: LayerFilesystem
+    JailedFilesystem(root::Path) <: PassthroughFilesystem
 
 The directory `root` as a filesystem of its own, which no path leads out of.
 
@@ -15,7 +15,7 @@ during a walk, or a link put in place of the last component of a path between
 its being checked and used, can lead outside.
 """
 struct JailedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, P <: PlainPath{Unhandleable}} <:
-       LayerFilesystem{F, LayerHandle{JailedFilesystem{F, H, P}, H}}
+       PassthroughFilesystem{F, LayerHandle{JailedFilesystem{F, H, P}, H}}
     fs::F
     root::H
     function JailedFilesystem(root::ActualPath)
@@ -26,6 +26,8 @@ struct JailedFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle, P <: P
 end
 
 const JailBase = LayerBase{<:JailedFilesystem}
+
+inner(jail::JailedFilesystem) = jail.fs
 
 origin(jail::JailedFilesystem) = jail.root
 origin(hdl::LayerHandle{<:JailedFilesystem}) = hdl.handle
@@ -163,27 +165,20 @@ end
 
 # Writing
 
+forward(f::Fn, base::JailBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} =
+    placed((dir, name) -> f(dir, name, arguments...; kwargs...), base, path; follow = f === touch)
+
+forward(f::Fn, base::JailBase, path::AbstractPath, settings::Vararg{Real, N}) where {Fn <: MetadataSetter, N} = resolved(hdl -> f(hdl, settings...), base, path)
+
 removetree(base::JailBase, path::AbstractPath) = placed(removetree, base, path)
 
-for (f, follow) in ((:mkdir, false), (:rm, false), (:touch, true))
-    @eval Base.$f(base::JailBase, path::AbstractPath; kwargs...) =
-        placed((dir, name) -> $f(dir, name; kwargs...), base, path; follow = $follow)
-end
-
-for f in (:rename, :hardlink)
-    @eval Base.$f(base::JailBase, path::AbstractPath, tobase::JailBase, topath::AbstractPath; kwargs...) =
-        placed(base, path) do dir, name
-            placed((todir, toname) -> Base.$f(dir, name, todir, toname; kwargs...), tobase, topath)
-        end
-end
+transfer(f::Fn, base::JailBase, path::AbstractPath, tobase::JailBase, topath::AbstractPath; kwargs...) where {Fn} =
+    placed(base, path) do dir, name
+        placed((todir, toname) -> f(dir, name, todir, toname; kwargs...), tobase, topath)
+    end
 
 Base.hardlink(hdl::LayerHandle{<:JailedFilesystem}, tobase::JailBase, topath::AbstractPath) =
     placed((todir, toname) -> hardlink(hdl.handle, todir, toname), tobase, topath)
-
-for (f, arguments) in METADATA
-    names = map(argument -> first(argument.args), arguments)
-    @eval $f(base::JailBase, path::AbstractPath, $(arguments...)) = resolved(hdl -> $f(hdl, $(names...)), base, path)
-end
 
 # Links
 
@@ -193,7 +188,6 @@ Base.lstat(base::JailBase, path::AbstractPath) = statwithin(base, path, false)
 Base.lstat(hdl::LayerHandle{<:JailedFilesystem}, path::PlainPath) =
     if isname(path) lstat(hdl.handle, path) else statwithin(hdl, path, false) end
 linktext(base::JailBase, path::AbstractPath) = resolved(linktext, base, path; follow = false)
-Base.symlink(target::String, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
 
 # Where a handle is from the root of its jail, which is nowhere once it has been moved out
 function Base.pathof(hdl::LayerHandle{<:JailedFilesystem})

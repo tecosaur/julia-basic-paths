@@ -12,7 +12,7 @@ struct IgnoreScope
 end
 
 """
-    FilteredFilesystem(fs::AbstractFilesystem; ignorefile = ".gitignore") <: LayerFilesystem
+    FilteredFilesystem(fs::AbstractFilesystem; ignorefile = ".gitignore") <: PassthroughFilesystem
 
 The filesystem `fs`, with what its ignore files name left out of the listing of
 each directory. What is left out can still be reached by its path.
@@ -27,7 +27,7 @@ any other within, to match from the directory of the ignore file alone; and a
 leading `!` to include again what an earlier rule left out.
 """
 struct FilteredFilesystem{P <: PlainPath{Unhandleable}, F <: AbstractFilesystem, H <: AbstractFileHandle} <:
-       LayerFilesystem{F, LayerHandle{FilteredFilesystem{P, F, H}, H}}
+       PassthroughFilesystem{F, LayerHandle{FilteredFilesystem{P, F, H}, H}}
     fs::F
     ignorefile::P
     scopes::Vector{IgnoreScope}
@@ -38,6 +38,8 @@ end
 FilteredFilesystem(fs::AbstractFilesystem; ignorefile::AbstractString = ".gitignore") = FilteredFilesystem{PosixPath}(fs, PosixPath(ignorefile))
 
 const FilteredBase = LayerBase{<:FilteredFilesystem}
+
+inner(layer::FilteredFilesystem) = layer.fs
 
 # Rules
 
@@ -100,12 +102,12 @@ function scoped(base::FilteredBase, path::P) where {P <: PlainPath}
     if !isnothing(here)
         layer = entered(FilteredFilesystem{P}(layer.fs, layer.ignorefile), "", inner(base), joinpath(here, layer.ignorefile))
     end
+    here = something(here, P(pseudoself(P)))
     for name in last(steps(P, String(path)))
         if name == pseudoparent(P)
-            layer = left(layer)
-            here = if isnothing(here) P(name) elseif isnothing(parent(here)) here else joinpath(here, P(name)) end
+            layer, here = left(layer), something(parent(here), here)
         else
-            here = if isnothing(here) P(name) else joinpath(here, P(name)) end
+            here = joinname(here, name)
             layer = entered(layer, String(name), inner(base), joinpath(here, layer.ignorefile))
         end
     end
@@ -130,8 +132,5 @@ end
 
 # Every handle is of its own view of the one filesystem
 Base.hardlink(hdl::LayerHandle{<:FilteredFilesystem}, tobase::FilteredBase, topath::AbstractPath) = hardlink(hdl.handle, inner(tobase), topath)
-
-for f in (:rename, :hardlink)
-    @eval Base.$f(base::FilteredBase, path::AbstractPath, tobase::FilteredBase, topath::AbstractPath; kwargs...) =
-        Base.$f(inner(base), path, inner(tobase), topath; kwargs...)
-end
+transfer(f::Fn, base::FilteredBase, path::AbstractPath, tobase::FilteredBase, topath::AbstractPath; kwargs...) where {Fn} =
+    f(inner(base), path, inner(tobase), topath; kwargs...)

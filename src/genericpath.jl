@@ -1,12 +1,20 @@
 # Implementation of the `GenericPlainPath` type and its methods.
 
+const PathText = Union{String, SubString{String}}
+
 struct GenericPlainPath{P <: PlainPath} <: PlainPath{Unhandleable}
     data::String
     rootsep::UInt16
     lastsep::UInt16
     # NOTE: taking padding into account, we have a free extra
     # 4B of memory here we could use for /something/ else.
+    # A separator within the root is not one between segments
+    GenericPlainPath{P}(data::String, rootsep::Integer, lastsep::Integer) where {P} =
+        new{P}(data, rootsep, if lastsep > rootsep lastsep else 0 end)
 end
+
+GenericPlainPath{P}(data::String, rootsep::Integer) where {P} =
+    GenericPlainPath{P}(data, rootsep, something(findlast(==(separatorbyte(P)), codeunits(data)), 0))
 
 function root(path::GenericPlainPath{P}) where {P <: PlainPath}
     if iszero(path.rootsep)
@@ -21,24 +29,18 @@ end
 isabsolute(path::GenericPlainPath) = !iszero(path.rootsep)
 
 function Base.parent(path::GenericPlainPath{P}) where {P <: PlainPath}
-    if iszero(path.lastsep)
-        return if iszero(path.rootsep) # Relative, single segment path
-            if path.data == pseudoself(P) # Turn "." into ".."
-                GenericPlainPath{P}(pseudoparent(P), 0, 0)
-            elseif path.data == pseudoparent(P) # Turn ".." into "../.."
-                GenericPlainPath{P}(pseudoparent(P) * separator(P) * pseudoparent(P), 0, ncodeunits(pseudoparent(P)) + 1)
-            elseif !isnothing(pseudoself(P)) # Parent of "something" is "."
-                GenericPlainPath{P}(pseudoself(P), 0, 0)
-            end
-        elseif ncodeunits(path.data) > path.rootsep # Root + single segment
-            root(path)
-        end
-    elseif basename(path) === nothing # Of the form "../../.."
-        GenericPlainPath{P}(path.data * separator(P) * pseudoparent(P), path.rootsep, path.lastsep + ncodeunits(pseudoparent(P)) + 1)
-    else # Some multi-segment path
-        priorsep = something(findprev(==(separatorbyte(P)), codeunits(path.data), path.lastsep - 1), 0)
-        GenericPlainPath{P}(String(Base.raw_substring(path.data, 1, max(1, path.lastsep - 1))), path.rootsep,
-                            if priorsep > path.rootsep priorsep else 0 end)
+    (; data, rootsep, lastsep), here = path, pseudoself(P)
+    if isnothing(basename(path)) # ".." to "../.."
+        GenericPlainPath{P}(string(data, separator(P), pseudoparent(P)), rootsep)
+    elseif !iszero(lastsep)
+        priorsep = something(findprev(==(separatorbyte(P)), codeunits(data), lastsep - 1), 0)
+        GenericPlainPath{P}(String(Base.raw_substring(data, 1, lastsep - 1)), rootsep, priorsep)
+    elseif data == here # "." to ".."
+        GenericPlainPath{P}(pseudoparent(P), 0, 0)
+    elseif iszero(rootsep) # A single segment, to "."
+        if !isnothing(here) GenericPlainPath{P}(here, 0, 0) end
+    elseif ncodeunits(data) > rootsep
+        root(path)
     end
 end
 
@@ -79,52 +81,17 @@ Base.@assume_effects :foldable function Base.joinpath(a::GenericPlainPath{P}, b:
     elseif b.data == pseudoself(P)
         return a
     end
-    if ispseudopath(b)
-        joinpsudoparent(a, b)
-    else
-        pathconcat(a, b)
-    end
+    if iszero(first(leadingparents(b))) pathconcat(a, b.data, b.lastsep) else joinpsudoparent(a, b) end
 end
 
-"""
-    ispseudopath(p::GenericPlainPath{P})
-
-Determine whether `p` either:
-- Consists of the pseudoself segment for `P`
-- Consists of the psudoparent segment for `P`
-- Starts with a psudoparent segment and is immediately
-  followed by a separator.
-
-These checks should be sufficient as `GenericPlainPath`s are always represented
-in a normalised form.
-"""
-function ispseudopath(p::GenericPlainPath{P}) where {P}
-    p.data == pseudoself(P) && return true
-    ppar = pseudoparent(P)
-    if isnothing(ppar)
-        false
-    elseif startswith(p.data, ppar)
-        ncodeunits(p.data) == ncodeunits(ppar) ||
-            codeunit(p.data, ncodeunits(ppar) + 1) == separatorbyte(P)
-    else
-        false
-    end
-end
-
-"""
-    pathconcat(a::GenericPlainPath{P}, b::GenericPlainPath{P})
-
-Join paths `a` and `b` together with the path separator of `P`.
-"""
-function pathconcat(a::GenericPlainPath{P}, b::GenericPlainPath{P}) where {P}
+# `a` and the text `b` after a separator, the last separator of `b` being at `lastsep`
+function pathconcat(a::GenericPlainPath{P}, b::PathText, lastsep::Integer) where {P}
     alen, sep = ncodeunits(a.data), separatorbyte(P)
-    cdata, joint = if codeunit(a.data, alen) == sep # a root that is itself a separator
-        concat(a.data, b.data), alen
+    if codeunit(a.data, alen) == sep # a root that is itself a separator
+        GenericPlainPath{P}(concat(a.data, b), a.rootsep, alen + lastsep)
     else
-        concat(a.data, sep, b.data), alen + 1
+        GenericPlainPath{P}(concat(a.data, sep, b), a.rootsep, alen + 1 + lastsep)
     end
-    lastsep = joint + b.lastsep
-    GenericPlainPath{P}(cdata, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
 end
 
 """
@@ -162,19 +129,13 @@ Base.@assume_effects :foldable function joinpsudoparent(a::GenericPlainPath{P}, 
     else
         concat(head, sep, body)
     end
-    lastsep = if b.lastsep >= bstart
-        b.lastsep + ncodeunits(cdata) - ncodeunits(b.data)
-    elseif !isempty(tail) && ncodeunits(cdata) > ncodeunits(tail)
-        ncodeunits(cdata) - ncodeunits(tail)
-    else
-        something(findlast(==(sep), codeunits(cdata)), 0)
-    end
-    GenericPlainPath{P}(cdata, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
+    GenericPlainPath{P}(cdata, a.rootsep)
 end
 
 # How many `..` segments `path` begins with, and the index of the byte after them and their separators
 function leadingparents(path::GenericPlainPath{P}) where {P}
-    (; data), sep, up = path, separatorbyte(P), pseudoparent(P)::String
+    (; data), sep, up = path, separatorbyte(P), pseudoparent(P)
+    isnothing(up) && return 0, 1
     count, start, len = 0, 1, ncodeunits(up)
     while start + len - 1 <= ncodeunits(data) && Base.raw_substring(data, start, len) == up &&
           (start + len > ncodeunits(data) || codeunit(data, start + len) == sep)
@@ -187,11 +148,10 @@ end
 # Several at once, with one allocation unless one of them is a pseudo-segment or begins with one
 function Base.joinpath(a::GenericPlainPath{P}, b::GenericPlainPath{P}, c::GenericPlainPath{P}, rest::Vararg{GenericPlainPath{P}, N}) where {P, N}
     parts, alen = (b, c, rest...), ncodeunits(a.data)
-    (a.data == pseudoself(P) || any(part -> isabsolute(part) || ispseudopath(part), parts)) && return foldl(joinpath, parts; init = a)
+    (a.data == pseudoself(P) || any(part -> isabsolute(part) || part.data == pseudoself(P) || !iszero(first(leadingparents(part))), parts)) && return foldl(joinpath, parts; init = a)
     head = SubString(a.data, 1, alen - (codeunit(a.data, alen) == separatorbyte(P))) # a root may itself end with a separator
     data = concat(head, separatorbyte(P), map(part -> part.data, parts)...)
-    lastsep = ncodeunits(data) - ncodeunits(last(parts).data) + last(parts).lastsep
-    GenericPlainPath{P}(data, a.rootsep, if lastsep > a.rootsep lastsep else 0 end)
+    GenericPlainPath{P}(data, a.rootsep, ncodeunits(data) - ncodeunits(last(parts).data) + last(parts).lastsep)
 end
 
 struct UnrelatedPaths{P <: GenericPlainPath} <: PathException{P}
@@ -233,7 +193,7 @@ function Base.relpath(path::GenericPlainPath{P}, start::GenericPlainPath{P}) whe
     ups = if bstart > nb 0 else 1 + count(==(sep), view(codeunits(b), bstart:nb)) end
     if iszero(ups)
         isempty(rest) && return GenericPlainPath{P}(pseudoself(P), 0, 0)
-        return GenericPlainPath{P}(String(rest), 0, max(path.lastsep - astart + 1, 0))
+        return GenericPlainPath{P}(String(rest), 0)
     end
     # `start` has leading `..` segments that `path` lacks, so the directories to come back down through are unknown
     isnothing(up) && throw(UnrelatedPaths(path, start))
@@ -246,8 +206,7 @@ function Base.relpath(path::GenericPlainPath{P}, start::GenericPlainPath{P}) whe
         (n < ups || !isempty(rest)) && GC.@preserve out unsafe_store!(pointer(out, n * step), sep)
     end
     Base.__unsafe_string!(out, rest, ups * step + 1)
-    lastsep = if path.lastsep >= astart ups * step + path.lastsep - astart + 1 else (ups - isempty(rest)) * step end
-    GenericPlainPath{P}(out, 0, lastsep)
+    GenericPlainPath{P}(out, 0, if path.lastsep >= astart ups * step + path.lastsep - astart + 1 else (ups - isempty(rest)) * step end)
 end
 
 # The extension starts at the last `.` of the last segment, unless that is the segment's first byte
@@ -262,8 +221,6 @@ function withext(path::GenericPlainPath{P}, ext::AbstractString) where {P}
     validate_path(P, SubString(out, start), false)
     GenericPlainPath{P}(out, path.rootsep, path.lastsep)
 end
-
-const PathText = Union{String, SubString{String}}
 
 function concat(a::PathText, b::PathText)
     out = Base._string_n(ncodeunits(a) + ncodeunits(b))
@@ -298,20 +255,10 @@ function Base.show(io::IO, path::PlainPath)
 end
 
 # `dir` with the one segment `name` after it, which is taken to be a valid segment and not a pseudo-segment
-function joinname(dir::GenericPlainPath{P}, name::Union{String, SubString{String}}) where {P}
-    dir.data == pseudoself(P) && return GenericPlainPath{P}(String(name), 0, 0)
-    dlen, nlen = ncodeunits(dir.data), ncodeunits(name)
-    sep = dlen + (codeunit(dir.data, dlen) != separatorbyte(P))
-    out = Base._string_n(sep + nlen)
-    GC.@preserve out dir name begin
-        unsafe_copyto!(pointer(out), pointer(dir.data), dlen)
-        unsafe_store!(pointer(out, sep), separatorbyte(P))
-        unsafe_copyto!(pointer(out, sep + 1), pointer(name), nlen)
-    end
-    GenericPlainPath{P}(out, dir.rootsep, if sep > dir.rootsep sep else 0 end)
-end
+joinname(dir::GenericPlainPath{P}, name::PathText) where {P} =
+    if dir.data == pseudoself(P) GenericPlainPath{P}(String(name), 0, 0) else pathconcat(dir, name, 0) end
 
-joinname(dir::PlainPath{Unhandleable}, name::Union{String, SubString{String}}) = rewrap(joinname(genericpath(dir), name))
+joinname(dir::PlainPath{Unhandleable}, name::PathText) = rewrap(joinname(genericpath(dir), name))
 
 # The path that is the one segment `name`, which is taken to be valid
 segment(::Type{P}, name::String) where {P <: PlainPath{Unhandleable}} = P(GenericPlainPath{P}(name, 0, 0))
@@ -334,9 +281,9 @@ Optional component of the `PlainPath` interface.
 function genericpath end
 
 # Generic implementations
-root(path::PlainPath) = rewrap(root(genericpath(path)))
-Base.parent(path::PlainPath) = rewrap(parent(genericpath(path)))
-Base.basename(path::PlainPath) = basename(genericpath(path))
+root(path::PlainPath{Unhandleable}) = rewrap(root(genericpath(path)))
+Base.parent(path::PlainPath{Unhandleable}) = rewrap(parent(genericpath(path)))
+Base.basename(path::PlainPath{Unhandleable}) = basename(genericpath(path))
 isabsolute(path::PlainPath) = isabsolute(genericpath(path))
 Base.length(path::PlainPath) = length(genericpath(path))
 Base.iterate(path::PlainPath) = iterate(genericpath(path))

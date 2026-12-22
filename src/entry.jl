@@ -43,8 +43,8 @@ Base.show(io::IO, entry::Entry) = print(io, "Entry(", repr(entry.name), ')')
 Base.stat(entry::Entry) = if entry.kind in (0x0000, S_IFLNK) withbase(stat, entry) else lstat(entry) end
 Base.islink(entry::Entry) = if iszero(entry.kind) islink(lstat(entry)) else entry.kind == S_IFLNK end
 
-for (f, kind) in ((:isdir, S_IFDIR), (:isfile, S_IFREG), (:isfifo, S_IFIFO), (:issocket, S_IFSOCK), (:ischardev, S_IFCHR), (:isblockdev, S_IFBLK))
-    @eval function Base.$f(entry::Entry)
+for (f, kind) in KINDS
+    f == :islink || @eval function Base.$f(entry::Entry)
         entry.kind in (0x0000, S_IFLNK) && return $f(stat(entry))
         entry.kind == $kind
     end

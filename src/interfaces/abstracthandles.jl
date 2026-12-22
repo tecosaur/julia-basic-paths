@@ -44,7 +44,7 @@ end
 Resolve `x` into a handle, call `f` with it, and close the handle once `f`
 returns or throws. A handle that is given, not made, is left open.
 """
-function handle(f::Function, x::AbstractResolvable; kwargs...)
+function handle(f::F, x::AbstractResolvable; kwargs...) where {F <: Function}
     hdl = handle(x; kwargs...)
     try
         f(hdl)
@@ -53,7 +53,7 @@ function handle(f::Function, x::AbstractResolvable; kwargs...)
     end
 end
 
-handle(f::Function, hdl::AbstractHandle; options...) = f(handle(hdl; options...))
+handle(f::F, hdl::AbstractHandle; options...) where {F <: Function} = f(handle(hdl; options...))
 
 """
     Unhandleable <: AbstractHandle
