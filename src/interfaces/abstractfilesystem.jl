@@ -153,6 +153,7 @@ lstat(base, path) :: AbstractStatus # of a symbolic link, not its target
 symlink(text::String, base, path)
 linktext(base, path) :: String
 hardlink(base, path, tobase, topath)
+hardlink(handle, tobase, topath) # another name for the file that a handle is of
 ```
 
 A symbolic link holds text, which is kept as it is given: a `..` after a name
@@ -582,6 +583,7 @@ linktext(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", bas
 linktext(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
 Base.pathof(hdl::AbstractFileHandle) = unsupported("pathof", hdl, "")
 Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath) = unlinked("hardlink", base, path, tobase)
+Base.hardlink(hdl::AbstractFileHandle, ::FilesystemBase, ::AbstractPath) = unsupported("hardlink", hdl, "")
 
 """
     children(path::Path) -> Union{Nothing, iterator of Entry}

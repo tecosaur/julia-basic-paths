@@ -2061,6 +2061,34 @@ POSIX && @testset "the examples run" begin
     @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
 end
 
+@testset "a handle gives its own file another name" begin
+    function relinks(dir)
+        write(p"$dir/first", "one")
+        held = handle(p"$dir/first")
+        mv(p"$dir/first", p"$dir/moved")
+        write(p"$dir/first", "two") # the path now leads to another file
+        @test hardlink(held, p"$dir/kept") == p"$dir/kept" && read(p"$dir/kept", String) == "one" && read(p"$dir/first", String) == "two"
+        @test samefile(p"$dir/kept", p"$dir/moved") && !samefile(p"$dir/kept", p"$dir/first")
+        rm(p"$dir/kept"); rm(p"$dir/moved")
+        @test_throws Paths.SystemFailure hardlink(held, p"$dir/again") # a file that has no name left cannot be given one
+        close(held)
+    end
+    memory = Paths.root(Paths.MemoryFilesystem())
+    relinks(memory)
+    relinks(Paths.root(Paths.JailedFilesystem(memory)))
+    @test_throws Paths.UnsupportedOperation hardlink(handle(Paths.root(Paths.ReadOnlyFilesystem(Paths.filesystem(memory)))), p"$memory/no")
+    Sys.islinux() && mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, tmp)
+        relinks(dir)
+        mkdir(p"$dir/jail")
+        relinks(Paths.root(Paths.JailedFilesystem(p"$dir/jail")))
+        symlink(P("first"), p"$dir/link")
+        handle(link -> hardlink(link, p"$dir/alias"), p"$dir/link"; follow = false)
+        @test islink(p"$dir/alias") && readlink(p"$dir/alias") == P("first")
+        @test_throws Paths.FilesystemError handle(sub -> hardlink(sub, p"$dir/dirlink"), p"$dir/jail")
+    end
+end
+
 @testset "the text of a link is followed as it was written" begin
     walked(T, text) = ((top, names) = Paths.steps(T, text); (top, collect(names)))
     @test walked(P, "/a/./b//../c/") == (P("/"), ["a", "b", "..", "c"]) && walked(P, "../x") == (nothing, ["..", "x"])

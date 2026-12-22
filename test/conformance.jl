@@ -229,6 +229,12 @@ function writing(root)
                 @test thrown(() -> rm(file)) isa ArgumentError && thrown(() -> Base.rename(file, at("a/other"))) isa ArgumentError
                 @test write(file, "32") == 2 && read(file, String) == "32" == read(at("a/new"), String) && write(file, "23") == 2
                 root isa FilePath && @test thrown(() -> realpath(file).path == realpath(at("a/new")).path || error("A handle is elsewhere")) isa Union{Nothing, UnsupportedOperation}
+                linked = thrown(() -> hardlink(file, at("a/linked")))
+                @test linked isa Union{Nothing, UnsupportedOperation} && thrown(() -> hardlink(at("a/new"), file)) isa ArgumentError
+                if isnothing(linked)
+                    @test read(at("a/linked"), String) == "23" && thrown(() -> hardlink(file, at("a/linked"))) isa ExistingPath
+                    rm(at("a/linked"))
+                end
             end
             before = mtime(at("a/new"))
             touch(at("a/new"))

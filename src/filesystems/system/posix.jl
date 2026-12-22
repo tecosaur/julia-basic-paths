@@ -361,6 +361,16 @@ end
 Base.hardlink(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath) =
     checked("hardlink", path, @ccall gc_safe = true linkat(dirfd(base)::RawFD, path::Ptr{UInt8}, dirfd(tobase)::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 
+# From the descriptor itself, which before Linux 6.10 needs privilege and is otherwise `ENOENT`: then through `/proc`
+@static if Sys.islinux()
+    function Base.hardlink(hdl::LocalFileHandle, tobase::LocalBase, topath::PosixPath)
+        fd, todir = dirfd(hdl), dirfd(tobase)
+        direct = @ccall gc_safe = true linkat(fd::RawFD, ""::Cstring, todir::RawFD, topath::Ptr{UInt8}, AT_EMPTY_PATH::Cint)::Cint
+        (direct == 0 || Libc.errno() != Libc.ENOENT) && return checked("hardlink", topath, direct)
+        checked("hardlink", topath, @ccall gc_safe = true linkat(AT_FDCWD::Cint, procpath(fd)::Cstring, todir::RawFD, topath::Ptr{UInt8}, AT_SYMLINK_FOLLOW::Cint)::Cint)
+    end
+end
+
 # Extra methods: filesystem details
 
 function accessat(dirfd::RawFD, name, mode::Integer, flags::Integer)

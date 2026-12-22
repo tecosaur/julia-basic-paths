@@ -176,6 +176,9 @@ for f in (:rename, :hardlink)
         end
 end
 
+Base.hardlink(hdl::LayerHandle{<:JailedFilesystem}, tobase::JailBase, topath::AbstractPath) =
+    placed((todir, toname) -> hardlink(hdl.handle, todir, toname), tobase, topath)
+
 for (f, arguments) in METADATA
     names = map(argument -> first(argument.args), arguments)
     @eval $f(base::JailBase, path::AbstractPath, $(arguments...)) = resolved(hdl -> $f(hdl, $(names...)), base, path)

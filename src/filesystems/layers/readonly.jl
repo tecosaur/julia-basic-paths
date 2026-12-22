@@ -26,6 +26,7 @@ for (f, arguments) in METADATA
 end
 
 Base.symlink(::String, base::ReadOnlyBase, path::AbstractPath) = unsupported("symlink", base, path)
+Base.hardlink(hdl::LayerHandle{<:ReadOnlyFilesystem}, ::LayerBase, ::AbstractPath) = unsupported("hardlink", hdl, "")
 
 checkreading(operation::String, fs::ReadOnlyFilesystem, path; kwargs...) =
     modifies(openoptions(; kwargs...)) && unsupported(operation, fs, path)

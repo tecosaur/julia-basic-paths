@@ -552,14 +552,20 @@ function linktext(fs::MemoryFilesystem, node::Node)
 end
 
 function Base.hardlink(base::MemoryBase, path::PosixPath, tobase::MemoryBase, topath::PosixPath)
-    (fs, start), (tofs, tostart) = origin(base, path), origin(tobase, topath)
+    fs, start = origin(base, path)
+    @lock fs.lock relink(fs, existing(lookup(fs, start, path), path), tobase, topath)
+end
+
+Base.hardlink(hdl::MemoryFileHandle, tobase::MemoryBase, topath::PosixPath) =
+    (checkopen(hdl); @lock hdl.fs.lock relink(hdl.fs, live(hdl.node), tobase, topath))
+
+# Enter the file of `node` at `topath` from `tobase` too, holding `fs.lock`
+function relink(fs::MemoryFilesystem, node::Node, tobase::MemoryBase, topath::PosixPath)
+    tofs, tostart = origin(tobase, topath)
     fs === tofs || failed("hardlink", "", Libc.EXDEV)
-    @lock fs.lock begin
-        (; inode) = existing(lookup(fs, start, path), path)
-        inode.content isa Blocks || failed("hardlink", "", Libc.EPERM)
-        link!(fs, tostart, topath, inode)
-        inode.links += 1
-    end
+    node.inode.content isa Blocks || failed("hardlink", "", Libc.EPERM)
+    link!(fs, tostart, topath, node.inode)
+    node.inode.links += 1
     nothing
 end
 

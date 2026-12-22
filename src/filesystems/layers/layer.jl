@@ -61,6 +61,11 @@ for f in (:rename, :hardlink)
     end
 end
 
+function Base.hardlink(hdl::LayerHandle, tobase::LayerBase, topath::AbstractPath)
+    filesystem(hdl) === filesystem(tobase) || failed("hardlink", topath, Libc.EXDEV)
+    hardlink(hdl.handle, inner(tobase), topath)
+end
+
 for (f, arguments) in METADATA
     names = map(argument -> first(argument.args), arguments)
     @eval $f(base::LayerBase, path::AbstractPath, $(arguments...)) = $f(inner(base), path, $(names...))

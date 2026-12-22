@@ -129,6 +129,8 @@ function children(base::FilteredBase, path::AbstractPath)
 end
 
 # Every handle is of its own view of the one filesystem
+Base.hardlink(hdl::LayerHandle{<:FilteredFilesystem}, tobase::FilteredBase, topath::AbstractPath) = hardlink(hdl.handle, inner(tobase), topath)
+
 for f in (:rename, :hardlink)
     @eval Base.$f(base::FilteredBase, path::AbstractPath, tobase::FilteredBase, topath::AbstractPath; kwargs...) =
         Base.$f(inner(base), path, inner(tobase), topath; kwargs...)

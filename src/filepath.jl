@@ -394,7 +394,17 @@ function Base.symlink(target::FilePath, link::Path)
     symlink(target.path, link)
 end
 
+"""
+    hardlink(src::Path, dst::Path) -> dst
+
+Give the file at `src` the further name `dst`.
+
+Where `src` is a handle, it is the very file that the handle is of that gains
+the name, whatever has since been put at the path it was taken from. Not every
+filesystem can do this: it is an `UnsupportedOperation` where one cannot.
+"""
 Base.hardlink(src::Path, dst::Path) = (withbases(hardlink, src, dst); dst)
+Base.hardlink(src::AbstractFileHandle, dst::Path) = (withbase((tobase, topath) -> hardlink(src, tobase, topath), dst); dst)
 
 # A handle that is a path
 
@@ -455,6 +465,8 @@ end
 
 Base.symlink(target::String, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
     symlink(target, hdl.fs, joinpath(hdl.path, path))
+
+Base.hardlink(hdl::PathHandle, tobase::FilesystemBase, topath::AbstractPath) = hardlink(hdl.fs, hdl.path, located(tobase, topath)...)
 
 # Operations with two ends, either of which may be a `PathHandle`
 
