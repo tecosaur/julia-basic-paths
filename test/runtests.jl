@@ -6,7 +6,12 @@ const P = PosixPath
 # The local filesystem is tested wherever it is POSIX; only Linux has a way to count the descriptors left open
 const POSIX = !Sys.iswindows()
 native(path::String) = replace(path, '/' => Paths.separator(Paths.PlatformPath)) # as the platform spells it
-openfds() = if Sys.islinux() length(readdir("/proc/self/fd")) else 0 end
+# How many descriptors are open, once those of handles that nothing holds have been closed
+function openfds()
+    Sys.islinux() || return 0
+    GC.gc()
+    length(readdir("/proc/self/fd"))
+end
 
 @testset "joinpath with pseudoparent segments" begin
     @test String(joinpath(P("/a/b/c"), P("../d"))) == "/a/b/d"
