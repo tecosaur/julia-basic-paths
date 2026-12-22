@@ -1860,6 +1860,12 @@ if Sys.iswindows()
         close(io)
         close(fh)
 
+        # a `..` from a handle leads to the parent of its directory
+        handle(joinpath(dir, p"sub")) do sub
+            @test read(Paths.RelativePath(sub, WindowsPath("..\\a.txt")), String) == "hello"
+            @test isdir(Paths.RelativePath(sub, WindowsPath(".."))) && isfile(Paths.RelativePath(sub, WindowsPath("b.txt")))
+        end
+
         # closing a stream opened over a handle must not close the shared OS handle
         fh = handle(f; read = true)
         io = open(fh; read = true)
