@@ -169,8 +169,6 @@ const MemoryFilepath = FilePath{MemoryFilesystem, PosixPath, MemoryFileHandle}
 
 MemoryFilepath(fs::MemoryFilesystem, path::AbstractString) = FilePath(fs, PosixPath(path))
 
-const MemoryRelpath = RelativePath{MemoryFileHandle, PosixPath}
-
 function Base.convert(::Type{MemoryFilepath}, hdl::MemoryFileHandle)
     segments = String[]
     @lock hdl.fs.lock begin

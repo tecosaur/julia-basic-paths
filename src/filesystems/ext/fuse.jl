@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using ..Paths: S_IFMT, S_IFREG
-using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unbound, ActualPath, LocalFilepath, SystemFailure, PosixStat, errorcode, root, handle, children, linktext, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unbound, ActualPath, LocalFilepath, FilesystemError, PosixStat, errorcode, root, handle, children, linktext, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -359,7 +359,7 @@ function answer(mount::Mount, request::InHeader, body::AbstractVector{UInt8})
     try
         perform(mount, request, body)
     catch err
-        err isa SystemFailure && return reply(mount, request.unique, errorcode(err))
+        err isa Union{SystemError, FilesystemError} && return reply(mount, request.unique, errorcode(err))
         err isa ArgumentError && return reply(mount, request.unique, Libc.EINVAL)
         reply(mount, request.unique, Libc.EIO)
         report("Failed to answer FUSE request $(request.opcode)", err, catch_backtrace())

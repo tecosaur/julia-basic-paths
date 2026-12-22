@@ -803,7 +803,7 @@ end
     @test parent(only(Paths.children(Paths.RelativePath(h, P("sub"))))) == Paths.RelativePath(h, P("sub"))
     @test joinpath(only(Paths.children(Paths.RelativePath(h, P("sub"))))) == Paths.RelativePath(h, P("sub/b.txt"))
     @test_throws ArgumentError Paths.RelativePath(sub, P("/a.txt"))
-    @test Paths.RelativePath(sub, P("b.txt")) isa Paths.MemoryRelpath
+    @test Paths.RelativePath(sub, P("b.txt")) isa Paths.RelativePath{Paths.MemoryFileHandle, PosixPath}
     @test filesize(handle(fs, P("/sub/b.txt"))) == filesize(handle(sub, P("b.txt"))) == 2
     @test stat(fs, P("/sub/b.txt")).size == stat(sub, P("b.txt")).size == stat(M("/sub/b.txt")).size == 2
     @test stat(Paths.RelativePath(sub, P("b.txt"))).size == 2
@@ -2122,7 +2122,7 @@ end
         @test hardlink(held, p"$dir/kept") == p"$dir/kept" && read(p"$dir/kept", String) == "one" && read(p"$dir/first", String) == "two"
         @test samefile(p"$dir/kept", p"$dir/moved") && !samefile(p"$dir/kept", p"$dir/first")
         rm(p"$dir/kept"); rm(p"$dir/moved")
-        @test_throws Paths.SystemFailure hardlink(held, p"$dir/again") # a file that has no name left cannot be given one
+        @test_throws Union{SystemError, Paths.FilesystemError} hardlink(held, p"$dir/again") # a file that has no name left cannot be given one
         close(held)
     end
     memory = Paths.root(Paths.MemoryFilesystem())

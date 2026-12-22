@@ -167,7 +167,7 @@ function Base.mv(src::Path, dst::Path; force::Bool = false)
     try
         Base.rename(src, dst; replace = force)
     catch err
-        err isa SystemFailure || rethrow()
+        err isa Union{SystemError, FilesystemError} || rethrow()
         across = errorcode(err) in UNMOVABLE
         across || ispath(lstat(dst)) || rethrow()
         replacing("move", src, dst, force) do from
@@ -199,7 +199,7 @@ function replacing(place, operation::String, src::Path, dst::Path, force::Bool)
         try
             withbase((base, path) -> Base.rename(base, path, base, aside(path); replace = false), dst)
         catch err
-            err isa SystemFailure && errorcode(err) in UNMOVABLE && !inside(src, dst) || rethrow()
+            err isa Union{SystemError, FilesystemError} && errorcode(err) in UNMOVABLE && !inside(src, dst) || rethrow()
             rm(dst; recursive = true)
             return place(held)
         end
@@ -407,15 +407,13 @@ removetree(hdl::PathBacked, path::PlainPath) = withbase(removetree, joinpath(pat
 located(fs::AbstractFilesystem, path::PlainPath) = fs, path
 located(hdl::PathBacked, path::PlainPath) = withbase(tuple, joinpath(pathof(hdl), path))
 
-const PathBase = Union{AbstractFilesystem, PathBacked}
-
-transfer(f::Fn, hdl::PathBacked, path::PlainPath, tobase::PathBase, topath::PlainPath; kwargs...) where {Fn} =
+transfer(f::Fn, hdl::PathBacked, path::PlainPath, tobase::Union{AbstractFilesystem, PathBacked}, topath::PlainPath; kwargs...) where {Fn} =
     f(located(hdl, path)..., located(tobase, topath)...; kwargs...)
 transfer(f::Fn, fs::AbstractFilesystem, path::PlainPath, hdl::PathBacked, topath::PlainPath; kwargs...) where {Fn} =
     f(fs, path, located(hdl, topath)...; kwargs...)
-copyfile(hdl::PathBacked, path::PlainPath, tobase::PathBase, topath::PlainPath) = copyfile(located(hdl, path)..., located(tobase, topath)...)
+copyfile(hdl::PathBacked, path::PlainPath, tobase::Union{AbstractFilesystem, PathBacked}, topath::PlainPath) = copyfile(located(hdl, path)..., located(tobase, topath)...)
 copyfile(fs::AbstractFilesystem, path::PlainPath, hdl::PathBacked, topath::PlainPath) = copyfile(fs, path, located(hdl, topath)...)
-Base.hardlink(hdl::PathBacked, tobase::PathBase, topath::PlainPath) =
+Base.hardlink(hdl::PathBacked, tobase::Union{AbstractFilesystem, PathBacked}, topath::PlainPath) =
     withbase(hardlink, pathof(hdl), located(tobase, topath)...)
 
 """

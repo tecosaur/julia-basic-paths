@@ -370,9 +370,7 @@ function Base.showerror(io::IO, err::FilesystemError{Kind}) where {Kind}
     print(io, ": ", Libc.strerror(err.errnum))
 end
 
-# Either kind of failure of a filesystem operation, each of which has an `errnum`
-const SystemFailure = Union{SystemError, FilesystemError}
-
+# The `errno` of either kind of failure
 errorcode(err::FilesystemError) = err.errnum
 errorcode(err::SystemError) = err.errnum::Int32 # which Base leaves untyped
 
@@ -401,7 +399,7 @@ function orabsent(f)
     try
         f()
     catch err
-        err isa SystemFailure || rethrow()
+        err isa Union{SystemError, FilesystemError} || rethrow()
         errorcode(err) in (Libc.ENOENT, Libc.ENOTDIR) || rethrow()
         absent()
     end

@@ -13,8 +13,6 @@ struct CountingFilesystem{F <: AbstractFilesystem, H <: AbstractFileHandle} <: P
     CountingFilesystem(fs::F) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}} = new{F, H}(fs, Dict{Tuple{Symbol, Bool}, Int}())
 end
 
-const CountingBase = LayerBase{<:CountingFilesystem}
-
 inner(layer::CountingFilesystem) = layer.fs
 
 function tally!(base, operation::Symbol)
@@ -23,7 +21,7 @@ function tally!(base, operation::Symbol)
     calls[key] = get(calls, key, 0) + 1
 end
 
-function forward(f::Fn, base::CountingBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N}
+function forward(f::Fn, base::LayerBase{<:CountingFilesystem}, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N}
     tally!(base, nameof(f))
     f(inner(base), path, arguments...; kwargs...)
 end
