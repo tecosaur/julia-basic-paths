@@ -1,7 +1,5 @@
 # Implementation of the `GenericPlainPath` type and its methods.
 
-const PathText = Union{String, SubString{String}}
-
 struct GenericPlainPath{P <: PlainPath} <: PlainPath{Unbound}
     data::String
     rootsep::UInt16
@@ -85,7 +83,7 @@ Base.@assume_effects :foldable function Base.joinpath(a::GenericPlainPath{P}, b:
 end
 
 # `a` and the text `b` after a separator, the last separator of `b` being at `lastsep`
-function pathconcat(a::GenericPlainPath{P}, b::PathText, lastsep::Integer) where {P}
+function pathconcat(a::GenericPlainPath{P}, b::Union{String, SubString{String}}, lastsep::Integer) where {P}
     alen, sep = ncodeunits(a.data), separatorbyte(P)
     if codeunit(a.data, alen) == sep # a root that is itself a separator
         GenericPlainPath{P}(concat(a.data, b), a.rootsep, alen + lastsep)
@@ -222,7 +220,7 @@ function withext(path::GenericPlainPath{P}, ext::AbstractString) where {P}
     GenericPlainPath{P}(out, path.rootsep, path.lastsep)
 end
 
-function concat(a::PathText, b::PathText)
+function concat(a::Union{String, SubString{String}}, b::Union{String, SubString{String}})
     out = Base._string_n(ncodeunits(a) + ncodeunits(b))
     Base.__unsafe_string!(out, a, 1)
     Base.__unsafe_string!(out, b, ncodeunits(a) + 1)
@@ -230,7 +228,7 @@ function concat(a::PathText, b::PathText)
 end
 
 # `head`, and then each of `parts` after a separator
-function concat(head::PathText, sep::UInt8, parts::Vararg{PathText, N}) where {N}
+function concat(head::Union{String, SubString{String}}, sep::UInt8, parts::Vararg{Union{String, SubString{String}}, N}) where {N}
     out, at = Base._string_n(ncodeunits(head) + sum(part -> ncodeunits(part) + 1, parts)), ncodeunits(head)
     Base.__unsafe_string!(out, head, 1)
     for part in parts
@@ -255,10 +253,10 @@ function Base.show(io::IO, path::PlainPath)
 end
 
 # `dir` with the one segment `name` after it, which is taken to be a valid segment and not a pseudo-segment
-joinname(dir::GenericPlainPath{P}, name::PathText) where {P} =
+joinname(dir::GenericPlainPath{P}, name::Union{String, SubString{String}}) where {P} =
     if dir.data == pseudoself(P) GenericPlainPath{P}(String(name), 0, 0) else pathconcat(dir, name, 0) end
 
-joinname(dir::PlainPath{Unbound}, name::PathText) = rewrap(joinname(genericpath(dir), name))
+joinname(dir::PlainPath{Unbound}, name::Union{String, SubString{String}}) = rewrap(joinname(genericpath(dir), name))
 
 # The path that is the one segment `name`, which is taken to be valid
 segment(::Type{P}, name::String) where {P <: PlainPath{Unbound}} = P(GenericPlainPath{P}(name, 0, 0))

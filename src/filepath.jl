@@ -91,7 +91,7 @@ root(path::FilePath) = rebased(path, root(path.path))
 Base.parent(path::ActualPath) = rebased(path, parent(path.path))
 Base.basename(path::ActualPath) = basename(path.path)
 withext(path::ActualPath, ext::AbstractString) = rebased(path, withext(path.path, ext))
-joinname(dir::ActualPath, name::PathText) = rebased(dir, joinname(dir.path, name))
+joinname(dir::ActualPath, name::Union{String, SubString{String}}) = rebased(dir, joinname(dir.path, name))
 
 # `f` of the base that `x` is reached from, a filesystem or a handle, and its path from there. Each operation on a
 # path is written once in terms of this, which is all that a new kind of path has to give.
