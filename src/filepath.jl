@@ -20,10 +20,10 @@ path = FilePath(MemoryFilesystem(), PosixPath("/a/b"))
 parent(path) # the path `/a`, within the same filesystem
 ```
 """
-struct FilePath{F <: AbstractFilesystem, P <: PlainPath{Unhandleable}, H <: AbstractFileHandle} <: PlainPath{H}
+struct FilePath{F <: AbstractFilesystem, P <: PlainPath{Unbound}, H <: AbstractFileHandle} <: PlainPath{H}
     fs::F
     path::P
-    FilePath(fs::F, path::P) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}, P <: PlainPath{Unhandleable}} =
+    FilePath(fs::F, path::P) where {H <: AbstractFileHandle, F <: AbstractFilesystem{H}, P <: PlainPath{Unbound}} =
         new{F, P, H}(fs, path)
 end
 
@@ -37,7 +37,7 @@ separator(::Type{<:FilePath{<:Any, P}}) where {P} = separator(P)
 pseudoself(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoself(P)
 pseudoparent(::Type{<:FilePath{<:Any, P}}) where {P} = pseudoparent(P)
 
-Base.convert(::Type{P}, path::FilePath{<:Any, P}) where {P <: PlainPath{Unhandleable}} = path.path
+Base.convert(::Type{P}, path::FilePath{<:Any, P}) where {P <: PlainPath{Unbound}} = path.path
 
 validate_path(E::Type{<:InvalidSegment}, ::Type{<:FilePath{<:Any, P}}, segment::AbstractString, multipart::Bool = true) where {P} =
     validate_path(E, P, segment, multipart)
@@ -49,7 +49,7 @@ function Base.relpath(path::FilePath, start::FilePath)
     relpath(path.path, start.path)
 end
 
-Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
+Base.joinpath(a::FilePath{<:Any, P}, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unbound}, N} = FilePath(a.fs, joinpath(a.path, b, c, rest...))
 
 function Base.joinpath(a::FilePath, b::FilePath)
     a.fs === b.fs ||
@@ -60,9 +60,9 @@ function Base.joinpath(a::FilePath, b::FilePath)
 end
 
 # A path joined onto a handle is resolved from it
-Base.joinpath(dir::AbstractFileHandle, path::PlainPath{Unhandleable}, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} =
+Base.joinpath(dir::AbstractFileHandle, path::PlainPath{Unbound}, rest::Vararg{PlainPath{Unbound}, N}) where {N} =
     RelativePath(dir, joinpath(path, rest...))
-Base.joinpath(path::RelativePath, rest::Vararg{PlainPath{Unhandleable}, N}) where {N} = joinpath(path.parent, path.path, rest...)
+Base.joinpath(path::RelativePath, rest::Vararg{PlainPath{Unbound}, N}) where {N} = joinpath(path.parent, path.path, rest...)
 
 Base.joinpath(a::PlainPath, b::FilePath) =
     throw(ArgumentError("Cannot join $b, a path within a filesystem, onto the pure path $a. Join its pure path (`convert($(typeof(b.path)), path)`) instead."))
@@ -111,8 +111,8 @@ for f in (:handle, :linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.
 end
 
 # What the entries of the directory at `path` from `base` give as its path, unless they are told another
-directory(fs::AbstractFilesystem, path::PlainPath{Unhandleable}) = FilePath(fs, path)
-directory(hdl::AbstractFileHandle, path::PlainPath{Unhandleable}) = RelativePath(hdl, path)
+directory(fs::AbstractFilesystem, path::PlainPath{Unbound}) = FilePath(fs, path)
+directory(hdl::AbstractFileHandle, path::PlainPath{Unbound}) = RelativePath(hdl, path)
 
 for f in (:ispath, :isdir, :isfile, :isfifo, :issocket, :ischardev, :isblockdev)
     @eval Base.$f(x::Path) = $f(stat(x))
@@ -438,7 +438,7 @@ struct KeyValueFilesystem <: AbstractFilesystem{PathHandle{KeyValueFilesystem, P
 end
 ```
 """
-struct PathHandle{F, P <: PlainPath{Unhandleable}} <: PathBacked{F, PathHandle{F, P}}
+struct PathHandle{F, P <: PlainPath{Unbound}} <: PathBacked{F, PathHandle{F, P}}
     fs::F
     path::P
     follow::Bool
@@ -451,7 +451,7 @@ pathtype(::Type{<:AbstractFilesystem{PathHandle{F, P}}}) where {F, P} = P
 Base.pathof(hdl::PathHandle) = FilePath(hdl.fs, hdl.path)
 
 handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, write::Bool = false,
-       follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
+       follow::Bool = true) where {F, P <: PlainPath{Unbound}} =
     PathHandle(fs, path, follow)
 
 Base.stat(hdl::PathHandle) = present(if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end, hdl.path)

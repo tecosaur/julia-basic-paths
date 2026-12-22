@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using ..Paths: S_IFMT, S_IFREG
-using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, PosixStat, errorcode, root, handle, children, linktext, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unbound, ActualPath, LocalFilepath, SystemFailure, PosixStat, errorcode, root, handle, children, linktext, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -174,7 +174,7 @@ The kernel refers to what it has looked up by number, each of which stands for
 a handle here, taken without following symbolic links and kept until the kernel
 forgets it.
 """
-mutable struct Mount{H <: AbstractFileHandle, P <: PlainPath{Unhandleable}}
+mutable struct Mount{H <: AbstractFileHandle, P <: PlainPath{Unbound}}
     const fd::RawFD
     const mountpoint::LocalFilepath
     const nodes::Dict{UInt64, Node{H}}

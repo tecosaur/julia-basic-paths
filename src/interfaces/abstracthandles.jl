@@ -56,8 +56,9 @@ end
 handle(f::F, hdl::AbstractHandle; options...) where {F <: Function} = f(handle(hdl; options...))
 
 """
-    Unhandleable <: AbstractHandle
+    Unbound <: AbstractHandle
 
-Singleton handle type representing any resource that cannot be given a handle.
+The handle type of a path that is bound to no filesystem, such as a `PosixPath`:
+there is nothing for it to be resolved to.
 """
-struct Unhandleable <: AbstractHandle{Unhandleable} end
+struct Unbound <: AbstractHandle{Unbound} end

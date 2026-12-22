@@ -614,7 +614,7 @@ end
     @test_throws ArgumentError joinpath(M("/a"), p"b")
     @test convert(PosixPath, M("/a/b")) === P("/a/b")
     @test String(joinpath(M("/a"), convert(PosixPath, Paths.MemoryFilepath(other, "b")))) == "/a/b"
-    @test supertype(PosixPath) == supertype(WindowsPath) == Paths.PlainPath{Paths.Unhandleable}
+    @test supertype(PosixPath) == supertype(WindowsPath) == Paths.PlainPath{Paths.Unbound}
     @test_throws Paths.InvalidSegment M("/a\0")
 end
 

@@ -35,7 +35,7 @@ end
 filesystem(entry::Entry) = filesystem(entry.dir)
 Base.basename(entry::Entry) = entry.name
 Base.parent(entry::Entry) = entry.at
-Base.joinpath(entry::Entry, rest::PlainPath{Unhandleable}...) = joinpath(joinname(entry.at, entry.name), rest...)
+Base.joinpath(entry::Entry, rest::PlainPath{Unbound}...) = joinpath(joinname(entry.at, entry.name), rest...)
 
 Base.show(io::IO, entry::Entry) = print(io, "Entry(", repr(entry.name), ')')
 

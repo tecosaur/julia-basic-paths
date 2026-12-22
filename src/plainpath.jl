@@ -102,9 +102,9 @@ end
 
 Base.print(io::IO, p::PlainPath) = print(io, String(p))
 Base.broadcastable(p::PlainPath) = Ref(p)
-Base.arg_gen(p::PlainPath{Unhandleable}) = [String(p)]
-Base.cconvert(::Type{Cstring}, p::PlainPath{Unhandleable}) = String(p)
-Base.cconvert(::Type{Ptr{UInt8}}, p::PlainPath{Unhandleable}) = String(p)
+Base.arg_gen(p::PlainPath{Unbound}) = [String(p)]
+Base.cconvert(::Type{Cstring}, p::PlainPath{Unbound}) = String(p)
+Base.cconvert(::Type{Ptr{UInt8}}, p::PlainPath{Unbound}) = String(p)
 
 # Exceptions
 

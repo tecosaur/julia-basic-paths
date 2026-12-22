@@ -13,7 +13,7 @@ Renaming a directory that has a part in `base` is refused as `EXDEV`, as it
 would need the whole of it copied: `mv` does so. Renaming a file of `base` is
 not atomic: it is copied, renamed, and its removal recorded, one after another.
 """
-struct CopyOnWriteFilesystem{P <: PlainPath{Unhandleable}, B <: AbstractFilesystem, D <: AbstractFilesystem} <:
+struct CopyOnWriteFilesystem{P <: PlainPath{Unbound}, B <: AbstractFilesystem, D <: AbstractFilesystem} <:
        UnionFilesystem{PathHandle{CopyOnWriteFilesystem{P, B, D}, P}}
     base::B
     delta::D

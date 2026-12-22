@@ -1,13 +1,13 @@
 # System path types
 
-struct PosixPath <: PlainPath{Unhandleable}
+struct PosixPath <: PlainPath{Unbound}
     path::GenericPlainPath{PosixPath}
 end
 
 separator(::Type{PosixPath}) = '/'
 genericpath(path::PosixPath) = path.path
 
-struct WindowsPath <: PlainPath{Unhandleable}
+struct WindowsPath <: PlainPath{Unbound}
     path::GenericPlainPath{WindowsPath}
 end
 

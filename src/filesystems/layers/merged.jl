@@ -4,7 +4,7 @@
 The `members` laid over one another as one read-only filesystem: each name
 comes from the first member that has it, and directories are merged.
 """
-struct MergedFilesystem{P <: PlainPath{Unhandleable}, M <: Tuple{AbstractFilesystem, Vararg{AbstractFilesystem}}} <:
+struct MergedFilesystem{P <: PlainPath{Unbound}, M <: Tuple{AbstractFilesystem, Vararg{AbstractFilesystem}}} <:
        UnionFilesystem{PathHandle{MergedFilesystem{P, M}, P}}
     members::M
     function MergedFilesystem{P}(members::AbstractFilesystem...) where {P}

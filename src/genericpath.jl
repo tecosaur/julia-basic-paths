@@ -2,7 +2,7 @@
 
 const PathText = Union{String, SubString{String}}
 
-struct GenericPlainPath{P <: PlainPath} <: PlainPath{Unhandleable}
+struct GenericPlainPath{P <: PlainPath} <: PlainPath{Unbound}
     data::String
     rootsep::UInt16
     lastsep::UInt16
@@ -258,10 +258,10 @@ end
 joinname(dir::GenericPlainPath{P}, name::PathText) where {P} =
     if dir.data == pseudoself(P) GenericPlainPath{P}(String(name), 0, 0) else pathconcat(dir, name, 0) end
 
-joinname(dir::PlainPath{Unhandleable}, name::PathText) = rewrap(joinname(genericpath(dir), name))
+joinname(dir::PlainPath{Unbound}, name::PathText) = rewrap(joinname(genericpath(dir), name))
 
 # The path that is the one segment `name`, which is taken to be valid
-segment(::Type{P}, name::String) where {P <: PlainPath{Unhandleable}} = P(GenericPlainPath{P}(name, 0, 0))
+segment(::Type{P}, name::String) where {P <: PlainPath{Unbound}} = P(GenericPlainPath{P}(name, 0, 0))
 
 # Whether `path` is one name: a single segment that is neither of the pseudo-directories
 function isname(path::P) where {P <: PlainPath}
@@ -281,9 +281,9 @@ Optional component of the `PlainPath` interface.
 function genericpath end
 
 # Generic implementations
-root(path::PlainPath{Unhandleable}) = rewrap(root(genericpath(path)))
-Base.parent(path::PlainPath{Unhandleable}) = rewrap(parent(genericpath(path)))
-Base.basename(path::PlainPath{Unhandleable}) = basename(genericpath(path))
+root(path::PlainPath{Unbound}) = rewrap(root(genericpath(path)))
+Base.parent(path::PlainPath{Unbound}) = rewrap(parent(genericpath(path)))
+Base.basename(path::PlainPath{Unbound}) = basename(genericpath(path))
 isabsolute(path::PlainPath) = isabsolute(genericpath(path))
 Base.length(path::PlainPath) = length(genericpath(path))
 Base.iterate(path::PlainPath) = iterate(genericpath(path))
@@ -291,7 +291,7 @@ Base.iterate(path::PlainPath, i::Int) = iterate(genericpath(path), i)
 Base.String(path::PlainPath) = String(genericpath(path))
 
 pathtype(::GenericPlainPath{P}) where {P} = P
-pathtype(path::PlainPath{Unhandleable}) = typeof(path)
+pathtype(path::PlainPath{Unbound}) = typeof(path)
 
 rewrap(path::GenericPlainPath{P}) where {P} = P(path)
 rewrap(::Nothing) = nothing
@@ -311,7 +311,7 @@ Both paths must be absolute with the same root, or both relative. Throws
 `UnrelatedPaths` otherwise, and when `start` begins with more `..` segments
 than `path`.
 """
-Base.relpath(path::P, start::P) where {P <: PlainPath{Unhandleable}} = rewrap(relpath(genericpath(path), genericpath(start)))
+Base.relpath(path::P, start::P) where {P <: PlainPath{Unbound}} = rewrap(relpath(genericpath(path), genericpath(start)))
 
 """
     withext(path::P, ext::AbstractString) -> P
@@ -330,12 +330,12 @@ withext(p"notes/draft.txt", "md")  # p"notes/draft.md"
 withext(p"archive.tar.gz", "")     # p"archive.tar"
 ```
 """
-withext(path::P, ext::AbstractString) where {P <: PlainPath{Unhandleable}} = rewrap(withext(genericpath(path), ext))
+withext(path::P, ext::AbstractString) where {P <: PlainPath{Unbound}} = rewrap(withext(genericpath(path), ext))
 
 Base.joinpath(path::PlainPath) = path
 Base.joinpath(::GenericPlainPath{P}, ::GenericPlainPath{Q}) where {P, Q} =
     throw(ArgumentError("Cannot join a $P with a $Q. Convert one to the type of the other first."))
 Base.joinpath(a::PlainPath, b::PlainPath, rest::PlainPath...) = joinpath(joinpath(a, b), rest...)
-Base.joinpath(a::P, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unhandleable}, N} =
+Base.joinpath(a::P, b::P, c::P, rest::Vararg{P, N}) where {P <: PlainPath{Unbound}, N} =
     rewrap(joinpath(genericpath(a), genericpath(b), genericpath(c), map(genericpath, rest)...))
 Base.joinpath(a::PlainPath, b::PlainPath) = rewrap(joinpath(genericpath(a), genericpath(b)))
