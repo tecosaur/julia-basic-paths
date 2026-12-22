@@ -226,7 +226,7 @@ function Base.stat(listed::Listed, name::PlainPath)
 end
 
 # All else of a name in the directory is asked of the union, by the path of that name
-located(listed::Listed, name::PlainPath) = listed.fs, joinname(listed.reached.path, String(name))
+located(listed::Listed, name::PlainPath) = listed.fs, joinpath(listed.reached.path, name)
 
 for f in (:handle, :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable), :(Base.mkdir), :(Base.touch), :(Base.rm), :removetree)
     @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(located(listed, name)...; kwargs...)

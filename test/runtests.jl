@@ -2220,3 +2220,8 @@ end
     end
 end
 
+    @testset "a jail of copy-on-write" Conformance.filesystem(
+        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem())))))
+    @testset "a jail of filtered copy-on-write" Conformance.filesystem(
+        Paths.root(Paths.JailedFilesystem(Paths.root(Paths.FilteredFilesystem(Paths.CopyOnWriteFilesystem(Paths.MemoryFilesystem(), Paths.MemoryFilesystem()))))))
+    @testset "a jail of merged" ((fs, links) = populated(); Conformance.reading(Paths.root(Paths.JailedFilesystem(Paths.root(Paths.MergedFilesystem(Paths.MemoryFilesystem(), fs)))); links))

@@ -32,7 +32,8 @@ origin(hdl::LayerHandle{<:JailedFilesystem}) = hdl.handle
 
 # Resolution
 
-duplicate(::JailedFilesystem{F, H, P}, hdl::H) where {F, H, P} = handle(hdl, P(pseudoself(P)))
+# Resolution starts from the root, or from a handle of any kind that the filesystem within lists by
+duplicate(::JailedFilesystem{F, H, P}, hdl::AbstractFileHandle) where {F, H, P} = handle(hdl, P(pseudoself(P)))
 
 # What `inroot` gives for `path` from `start`, where the filesystem within can itself resolve that without leaving the jail
 shortcut(inroot, ::JailedFilesystem, start, path::Union{PlainPath, String}, follow::Bool) = nothing
@@ -40,12 +41,12 @@ shortcut(inroot::F, jail::JailedFilesystem{LocalFilesystem}, start::LocalFileHan
     if start === jail.root || !isempty(rootprefix(PosixPath, String(path))) inroot(jail.root, String(path), follow) end
 
 """
-    descend(jail::JailedFilesystem, from::H, path::Union{P, String}, [hops::Int]) -> H
+    descend(jail::JailedFilesystem, from::AbstractFileHandle, path::Union{P, String}, [hops::Int]) -> H
 
 A handle to what `path`, or the text of a link, leads to from `from` within
 `jail`, through every symbolic link on the way, the last included.
 """
-function descend(jail::JailedFilesystem{F, H, P}, from::H, path::Union{P, String}, hops::Int = 0) where {F, H, P}
+function descend(jail::JailedFilesystem{F, H, P}, from::AbstractFileHandle, path::Union{P, String}, hops::Int = 0) where {F, H, P}
     hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
     top, names = steps(P, String(path))
     start = if isnothing(top) from else jail.root end
@@ -71,14 +72,14 @@ function step(jail::JailedFilesystem{F, H, P}, dir::H, name::SubString{String}, 
 end
 
 """
-    slot(jail::JailedFilesystem, from::H, path::Union{P, String}, follow::Bool) -> (H, Union{P, Nothing})
+    slot(jail::JailedFilesystem, from::AbstractFileHandle, path::Union{P, String}, follow::Bool) -> (H, Union{P, Nothing})
 
 A handle to the directory within `jail` that holds what `path`, or the text of
 a link, names from `from`, and its name there, which is not that of a symbolic
 link if `follow`. The name is `nothing` where `path` itself can only be a
 directory.
 """
-function slot(jail::JailedFilesystem{F, H, P}, from::H, path::Union{P, String}, follow::Bool, hops::Int = 0) where {F, H, P}
+function slot(jail::JailedFilesystem{F, H, P}, from::AbstractFileHandle, path::Union{P, String}, follow::Bool, hops::Int = 0) where {F, H, P}
     hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
     held, above = final(last(steps(P, String(path))))
     (isnothing(held) || held == pseudoparent(P)) && return descend(jail, from, path, hops), nothing
