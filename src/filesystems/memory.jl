@@ -113,7 +113,7 @@ typegroup
         const root::Node
         const spare::Vector{Vector{UInt8}}
         const lock::ReentrantLock
-        made::UInt
+        lastinode::UInt # the number of the newest inode, as none is ever used again
     end
 
     """
@@ -580,7 +580,7 @@ end
 
 # Enter something new, of `content` and `mode`, at `path` from `start`
 create!(fs::MemoryFilesystem, start::Node, path::PosixPath, content, mode::Integer) =
-    link!(fs, start, path, Inode(fs.made += 1, content, mode))
+    link!(fs, start, path, Inode(fs.lastinode += 1, content, mode))
 
 function newfile!(fs::MemoryFilesystem, start::Node, path::PosixPath, mode::Integer = 0o664)
     link = lookup(fs, start, path)
