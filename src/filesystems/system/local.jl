@@ -106,6 +106,8 @@ Base.abspath(path::LocalRelpath) = convert(LocalFilepath, path)
 
 Base.realpath(path::Union{LocalFilepath, LocalRelpath}) = handle(hdl -> convert(LocalFilepath, hdl), path)
 
+Base.pathof(hdl::LocalFileHandle) = if !iszero(stat(hdl).nlink) convert(LocalFilepath, hdl) end
+
 Base.cd(dir::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(cd, dir)
 
 function Base.cd(f::Function, dir::Union{LocalFilepath, LocalResource})

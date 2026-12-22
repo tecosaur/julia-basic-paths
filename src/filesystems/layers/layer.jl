@@ -47,11 +47,12 @@ listed(layer::LayerFilesystem, (dir, items)::Pair) = LayerHandle(layer, dir) => 
 handle(base::LayerBase, path::AbstractPath; kwargs...) = outer(filesystem(base), handle(inner(base), path; kwargs...))
 children(base::LayerBase, path::AbstractPath) = listed(filesystem(base), children(inner(base), path))
 
-for f in (:stat, :lstat, :readlink, :open, :isreadable, :iswritable, :isexecutable, :mkdir, :touch, :rm)
+for f in (:stat, :lstat, :open, :isreadable, :iswritable, :isexecutable, :mkdir, :touch, :rm)
     @eval Base.$f(base::LayerBase, path::AbstractPath; kwargs...) = $f(inner(base), path; kwargs...)
 end
 
-Base.symlink(target::PlainPath, base::LayerBase, path::AbstractPath) = symlink(target, inner(base), path)
+linktext(base::LayerBase, path::AbstractPath) = linktext(inner(base), path)
+Base.symlink(target::String, base::LayerBase, path::AbstractPath) = symlink(target, inner(base), path)
 
 for f in (:rename, :hardlink)
     @eval function Base.$f(base::LayerBase, path::AbstractPath, tobase::LayerBase, topath::AbstractPath; kwargs...)
@@ -68,8 +69,16 @@ end
 
 # Of a handle
 
-for f in (:stat, :lstat, :readlink, :open, :islink, :isreadable, :iswritable, :isexecutable)
+for f in (:stat, :lstat, :open, :islink, :isreadable, :iswritable, :isexecutable)
     @eval Base.$f(hdl::LayerHandle; kwargs...) = $f(hdl.handle; kwargs...)
+end
+
+linktext(hdl::LayerHandle) = linktext(hdl.handle)
+
+# A layer keeps the paths of what is within it, unless it says otherwise
+function Base.pathof(hdl::LayerHandle)
+    at = pathof(hdl.handle)
+    if !isnothing(at) FilePath(filesystem(hdl), at.path) end
 end
 
 Base.isopen(hdl::LayerHandle) = isopen(hdl.handle)

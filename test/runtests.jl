@@ -1032,7 +1032,7 @@ end
     @test errno(() -> Base.rename(Paths.RelativePath(src, P("a.jl")), p"$root/b.jl")) == Libc.EOPNOTSUPP
     @test errno(() -> hardlink(p"$root/readme.md", Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
     @test errno(() -> symlink(P("a.jl"), Paths.RelativePath(src, P("link")))) == Libc.EOPNOTSUPP
-    @test errno(() -> readlink(p"$root/readme.md")) == errno(() -> readlink(src, P("a.jl"))) == Libc.EOPNOTSUPP
+    @test errno(() -> readlink(p"$root/readme.md")) == errno(() -> Paths.linktext(src, P("a.jl"))) == Libc.EOPNOTSUPP
 end
 
 @testset "predicates on paths" begin
@@ -1394,7 +1394,7 @@ POSIX && @testset "a union asks each member as its own type" begin
         for fs in (Paths.MergedFilesystem(memory, jail), Paths.CopyOnWriteFilesystem(jail, memory))
             @test ispath(@inferred stat(fs, P("/below.txt")))
             @test islink(@inferred lstat(fs, P("/link")))
-            @test (@inferred readlink(fs, P("/link"))) == P("below.txt")
+            @test (@inferred Paths.linktext(fs, P("/link"))) == "below.txt"
             @test sort(map(String ∘ basename, Paths.children(Paths.FilePath(fs, P("/"))))) == ["above.txt", "below.txt", "link", "sub"]
             @test (@inferred Paths.canonical(fs, P("/link"), true)).path == P("/below.txt")
             @test read(open(fs, P("/link")), String) == "below"
@@ -2048,6 +2048,60 @@ POSIX && @testset "the examples run" begin
     end
     @test length(results) == 15
     @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
+end
+
+@testset "the text of a link is followed as it was written" begin
+    walked(T, text) = ((top, names) = Paths.steps(T, text); (top, collect(names)))
+    @test walked(P, "/a/./b//../c/") == (P("/"), ["a", "b", "..", "c"]) && walked(P, "../x") == (nothing, ["..", "x"])
+    @test walked(P, "") == (nothing, []) && walked(WindowsPath, "a/..\\b") == (nothing, ["a", "..", "b"])
+    @test Paths.final(last(Paths.steps(P, "/a/b/./"))) == ("b", "/a/") && Paths.final(last(Paths.steps(P, "/"))) == (nothing, "/")
+    # `l` is `a/../target`, where `a` is a link to a directory elsewhere
+    function crossing(dir)
+        mkpath(p"$dir/elsewhere/deep"); mkpath(p"$dir/root"); write(p"$dir/elsewhere/target", "physical"); write(p"$dir/root/target", "lexical")
+        symlink(P("../elsewhere/deep"), p"$dir/root/a")
+        link = p"$dir/root/l"
+        symlink("a/../target", Paths.base(link), link.path)
+    end
+    function follows(dir)
+        @test read(p"$dir/root/l", String) == "physical" && realpath(p"$dir/root/l") == p"$dir/elsewhere/target"
+        @test readlink(p"$dir/root/l") == p"$dir/elsewhere/target".path && Paths.linktext(p"$dir/root/l") == "a/../target"
+        handle(p"$dir/root") do within
+            @test read(p"$within/l", String) == "physical" && realpath(within, "a/../target").path == p"$dir/elsewhere/target".path
+            @test realpath(within, "a/..").path == p"$dir/elsewhere".path && pathof(within).path == p"$dir/root".path
+        end
+        handle(link -> @test(readlink(link) == p"$dir/elsewhere/target".path), p"$dir/root/l"; follow = false)
+    end
+    memory = Paths.root(Paths.MemoryFilesystem())
+    crossing(memory)
+    follows(memory)
+    follows(Paths.root(Paths.MergedFilesystem(Paths.MemoryFilesystem(), Paths.filesystem(memory))))
+    follows(Paths.root(Paths.JailedFilesystem(memory)))
+    cp(p"$memory/root", p"$memory/copy")
+    @test Paths.linktext(p"$memory/copy/l") == "a/../target"
+    write(p"$memory/gone", "x")
+    held = handle(p"$memory/gone")
+    rm(p"$memory/gone")
+    @test isnothing(pathof(held))
+    @test_throws Paths.UnsupportedOperation pathof(handle(Paths.root(Paths.SnapshotFilesystem(Paths.ObjectStore(), memory))))
+    POSIX && mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, realpath(tmp))
+        crossing(dir)
+        follows(dir)
+        @test realpath(Paths.LocalFilesystem(), String(dir.path) * "/root/a/../target") == p"$dir/elsewhere/target"
+        @test invoke(realpath, Tuple{Paths.FilesystemBase, AbstractString}, Paths.LocalFilesystem(), String(dir.path) * "/root/l") == p"$dir/elsewhere/target"
+        @test_throws ArgumentError realpath(Paths.LocalFilesystem(), "a\0b")
+        jail = Paths.root(Paths.JailedFilesystem(dir))
+        follows(jail)
+        rooted = Paths.OPENAT2_AVAILABLE[]
+        Paths.OPENAT2_AVAILABLE[] = false # the jail then walks each name itself
+        try follows(jail) finally Paths.OPENAT2_AVAILABLE[] = rooted end
+        cp(p"$dir/root", p"$memory/across")
+        @test Paths.linktext(p"$memory/across/l") == "a/../target"
+        write(p"$dir/gone", "x")
+        removed = handle(p"$dir/gone")
+        rm(p"$dir/gone")
+        @test isnothing(pathof(removed))
+    end
 end
 
 @testset "where a path leads" begin

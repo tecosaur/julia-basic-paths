@@ -100,7 +100,7 @@ function scoped(base::FilteredBase, path::P) where {P <: PlainPath}
     if !isnothing(here)
         layer = entered(FilteredFilesystem{P}(layer.fs, layer.ignorefile), "", inner(base), joinpath(here, layer.ignorefile))
     end
-    for name in components(path)
+    for name in last(steps(P, String(path)))
         if name == pseudoparent(P)
             layer = left(layer)
             here = if isnothing(here) P(name) elseif isnothing(parent(here)) here else joinpath(here, P(name)) end

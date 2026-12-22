@@ -53,7 +53,7 @@ function copyup(fs::CopyOnWriteFilesystem, reached::Reached)
     reached.holder == DELTA && return
     raise(fs, parent(path))
     if islink(st)
-        symlink(readlink(fs.base, path), fs.delta, path)
+        symlink(linktext(fs.base, path), fs.delta, path)
     elseif isdir(st)
         mkdir(fs.delta, path)
     else
@@ -141,7 +141,7 @@ end
 
 # Links
 
-function Base.symlink(target::PlainPath, fs::CopyOnWriteFilesystem, path::PlainPath)
+function Base.symlink(target::String, fs::CopyOnWriteFilesystem, path::PlainPath)
     reached = canonical(fs, path, false)
     ispath(reached.st) && failed("symlink", path, Libc.EEXIST)
     vacant(fs, reached.path)

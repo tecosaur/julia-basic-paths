@@ -627,14 +627,18 @@ function reparsetarget(fd::WindowsRawSocket)
     chopprefix(transcode(String, collect(reinterpret(UInt16, data[names + offset + 1:names + offset + len]))), "\\??\\")
 end
 
-Base.readlink(base::LocalBase, path::WindowsPath) = WindowsPath(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
-Base.readlink(hdl::LocalFileHandle) = (checkopen(hdl); WindowsPath(reparsetarget(hdl.fd)))
+linktext(base::LocalBase, path::WindowsPath) = String(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
+linktext(hdl::LocalFileHandle) = (checkopen(hdl); String(reparsetarget(hdl.fd)))
 
-function Base.symlink(target::WindowsPath, base::LocalBase, path::WindowsPath)
+# Windows itself drops a name with the `..` after it, as a path does
+Base.realpath(base::LocalBase, text::AbstractString) = realpath(directory(base, WindowsPath(text)))
+
+function Base.symlink(text::String, base::LocalBase, path::WindowsPath)
+    target = WindowsPath(text)
     directory = isdir(if isabsolute(target) stat(LocalFilesystem(), target) else stat(base, joinpath(something(parent(path), path), target)) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
     ok = @ccall "kernel32".CreateSymbolicLinkW(Base.cwstring(fullpath(base, path))::Ptr{UInt16},
-                                               Base.cwstring(String(target))::Ptr{UInt16}, flags::UInt32)::UInt8
+                                               Base.cwstring(text)::Ptr{UInt16}, flags::UInt32)::UInt8
     iszero(ok) && failed("CreateSymbolicLinkW")
     nothing
 end

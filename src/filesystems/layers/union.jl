@@ -111,21 +111,35 @@ function canonical(fs::UnionFilesystem, path::PlainPath, follow::Bool)
 end
 
 function canonical(fs::UnionFilesystem, from::Reached{P}, path::P, follow::Bool, hops::Int) where {P <: PlainPath}
+    rooted = isabsolute(path)
+    start = if rooted Reached(fs, something(root(path))) else from end
+    canonical(fs, start, Iterators.drop(path, Int(rooted)), path, follow, hops)
+end
+
+# By the text of a link, in which a `..` is where it was written
+function canonical(fs::UnionFilesystem, from::Reached{P}, text::String, follow::Bool, hops::Int) where {P <: PlainPath}
+    top, names = steps(P, text)
+    canonical(fs, if isnothing(top) from else Reached(fs, top) end, names, text, follow, hops)
+end
+
+function canonical(fs::UnionFilesystem, here::Reached{P}, names, path, follow::Bool, hops::Int) where {P <: PlainPath}
     hops > MAX_SYMLINK_HOPS && failed("resolve", path, Libc.ELOOP)
-    here, rooted, count = if isabsolute(path) Reached(fs, something(root(path))) else from end, isabsolute(path), length(path)
-    for (place, name) in enumerate(path)
-        (rooted && isone(place) || name == pseudoself(P)) && continue
+    coming = iterate(names)
+    while !isnothing(coming)
+        name, state = coming
+        coming = iterate(names, state)
+        name == pseudoself(P) && continue
         if name == pseudoparent(P)
             here = canonical(fs, something(parent(here.path), here.path), false)
             continue
         end
-        next, final = Reached(fs, here.below, here.path, name), place == count
+        next, last = Reached(fs, here.below, here.path, name), isnothing(coming)
         here = if iszero(next.holder)
-            final || failed("resolve", path, Libc.ENOENT)
+            last || failed("resolve", path, Libc.ENOENT)
             next
-        elseif islink(next.st) && (follow || !final)
-            canonical(fs, here, convert(P, member(readlink, fs, next.holder, next.path)), true, hops + 1)
-        elseif isdir(next.st) || final
+        elseif islink(next.st) && (follow || !last)
+            canonical(fs, here, member(linktext, fs, next.holder, next.path), true, hops + 1)
+        elseif isdir(next.st) || last
             next
         else
             failed("resolve", path, Libc.ENOTDIR)
@@ -151,9 +165,9 @@ end
 Base.stat(fs::UnionFilesystem, path::PlainPath) = statpath(fs, path, true)
 Base.lstat(fs::UnionFilesystem, path::PlainPath) = statpath(fs, path, false)
 
-function Base.readlink(fs::UnionFilesystem, path::PlainPath)
+function linktext(fs::UnionFilesystem, path::PlainPath)
     reached = locate(fs, path, false)
-    member(readlink, fs, reached.holder, reached.path)
+    member(linktext, fs, reached.holder, reached.path)
 end
 
 # The names in the directory `dir` of a member, each with the kind that the member's listing told for it, or zero
@@ -200,6 +214,7 @@ struct Listed{F <: UnionFilesystem, P <: PlainPath} <: AbstractFileHandle{F, Lis
 end
 
 filesystem(listed::Listed) = listed.fs
+Base.pathof(listed::Listed) = FilePath(listed.fs, listed.reached.path)
 
 found(listed::Listed, name::PlainPath) = Reached(listed.fs, listed.reached.below, listed.reached.path, String(name))
 
@@ -210,7 +225,7 @@ function Base.stat(listed::Listed, name::PlainPath)
     if islink(reached.st) stat(listed.fs, reached.path) else reached.st end
 end
 
-for f in (:handle, :(Base.open), :(Base.readlink), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+for f in (:handle, :(Base.open), :linktext, :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(listed::Listed, name::PlainPath; kwargs...) = $f(listed.fs, joinname(listed.reached.path, String(name)); kwargs...)
 end
 

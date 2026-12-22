@@ -88,7 +88,9 @@ end
 # Filesystems
 
 const FILES = ("file.txt" => "hello\n", "empty" => "", "dir/inner.txt" => "inner", "dir/deep/leaf" => "leaf")
-const LINKS = ("link" => "file.txt", "dirlink" => "dir", "dangling" => "nowhere")
+# `through` leads to `dir/inner.txt`, as `far` is a link; `around` and `lost` have a `..` after what is not one
+const LINKS = ("link" => "file.txt", "dirlink" => "dir", "dangling" => "nowhere", "far" => "dir/deep",
+               "through" => "far/../inner.txt", "around" => "dir/../file.txt", "lost" => "nowhere/../file.txt")
 const Failure = Union{SystemError, Paths.FilesystemError}
 
 within(root, text::String) = joinpath(root, parse(Paths.pathtype(root), text))
@@ -107,7 +109,10 @@ function fixture(root)
         write(within(root, name), content)
     end
     try
-        foreach(((name, target),) -> symlink(parse(Paths.pathtype(root), target), within(root, name)), LINKS)
+        for (name, target) in LINKS
+            link = within(root, name)
+            symlink(target, Paths.base(link), link.path)
+        end
         true
     catch err
         err isa UnsupportedOperation || rethrow()
@@ -166,6 +171,28 @@ function reading(root; links::Bool = false)
             @test islink(listed["link"]) && isfile(listed["link"]) && isdir(listed["dirlink"]) && !ispath(listed["dangling"]) && !islink(listed["dir"])
             @test names(children(listed["dirlink"])) == ["deep", "inner.txt"]
             root isa FilePath && @test realpath(at("dirlink/deep/leaf")) == within(realpath(root), "dir/deep/leaf")
+        end
+        links && @testset "a link with `..` in its text" begin
+            P, fs = Paths.pathtype(root), Paths.filesystem(root)
+            @test read(at("through"), String) == "inner" && read(at("around"), String) == "hello\n"
+            @test islink(lstat(at("lost"))) && !ispath(at("lost"))
+            @test Paths.linktext(Paths.base(at("through")), at("through").path) == "far/../inner.txt"
+            @test readlink(at("around")) == readlink(at("lost")) == parse(P, "file.txt")
+            @test isabsolute(readlink(at("through"))) && read(FilePath(fs, readlink(at("through"))), String) == "inner"
+            listed = Dict(String(basename(entry)) => entry for entry in children(root))
+            @test readlink(listed["through"]) == readlink(at("through")) && readlink(listed["around"]) == parse(P, "file.txt")
+            handle(at("through"); follow = false) do link
+                @test Paths.linktext(link) == "far/../inner.txt"
+                @test thrown(() -> readlink(link) == readlink(at("through")) || error("A handle read its link otherwise")) isa Union{Nothing, UnsupportedOperation}
+            end
+            if root isa FilePath
+                real = within(realpath(root), "dir/inner.txt")
+                @test realpath(at("through")) == real == realpath(fs, String(at("far").path) * "/../inner.txt")
+                handle(root) do dir
+                    @test thrown(() -> realpath(dir, "far/../inner.txt").path == real.path || error("A handle resolved the text otherwise")) isa Union{Nothing, UnsupportedOperation}
+                end
+                @test thrown(() -> realpath(fs, String(at("missing").path))) isa MissingPath
+            end
         end
     end
 end

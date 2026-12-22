@@ -218,33 +218,57 @@ end
 
 """
     realpath(path::Path) -> FilePath
+    realpath(base::Union{AbstractFilesystem, AbstractFileHandle}, text::AbstractString) -> FilePath
 
 Return the path that `path` resolves to, following every symbolic link along
 the way. Throws `MissingPath` if `path` does not exist.
+
+Given `text`, each `..` in it is resolved as the filesystem resolves it: `a/..`
+is the parent of wherever `a` leads, which is not the directory that holds `a`
+when `a` is a symbolic link. A path cannot hold a `..` after a name, so use
+this form for text from outside the program, such as a command-line argument.
+
+# Examples
+
+```julia
+realpath(LocalFilesystem(), "bin/../share") # the `share` beside wherever `bin` leads
+joinpath(parent(realpath(p"bin")), p"share") # the same, from a path
+```
 """
-function Base.realpath(path::FilePath{F, P}) where {F, P}
-    done = @something root(path.path) throw(ArgumentError("Cannot resolve the relative path $path. Use an absolute path."))
-    pending, hops = reverse!(collect(Iterators.drop(path.path, 1))), 0
+Base.realpath(path::ActualPath) = realpath(base(path), String(path.path))
+
+function Base.realpath(base::FilesystemBase, text::AbstractString)
+    fs, P = filesystem(base), pathtype(base)
+    from, names = steps(P, String(text))
+    done = @something from whereabouts(base, text)
+    pending, hops = reverse!(collect(names)), 0
     while !isempty(pending)
         name = pop!(pending)
-        name == pseudoself(P) && continue
         if name == pseudoparent(P)
             done = something(parent(done), done)
             continue
         end
         next = joinname(done, name)
-        st = lstat(path.fs, next)
-        ispath(st) || failed("realpath", path, Libc.ENOENT)
+        st = lstat(fs, next)
+        ispath(st) || failed("realpath", text, Libc.ENOENT)
         if !islink(st)
+            isdir(st) || isempty(pending) || failed("realpath", text, Libc.ENOTDIR)
             done = next
             continue
         end
-        (hops += 1) > MAX_SYMLINK_HOPS && failed("realpath", path, Libc.ELOOP)
-        target = readlink(path.fs, next)
-        isabsolute(target) && (done = root(target))
-        append!(pending, reverse!(collect(Iterators.drop(target, isabsolute(target)))))
+        (hops += 1) > MAX_SYMLINK_HOPS && failed("realpath", text, Libc.ELOOP)
+        from, names = steps(P, linktext(fs, next))
+        isnothing(from) || (done = from)
+        append!(pending, reverse!(collect(names)))
     end
-    FilePath(path.fs, done)
+    FilePath(fs, done)
+end
+
+# Where relative text is resolved from
+whereabouts(::AbstractFilesystem, text) = throw(ArgumentError("Cannot resolve the relative path $text. Use an absolute path."))
+function whereabouts(hdl::AbstractFileHandle, text)
+    at = @something pathof(hdl) failed("realpath", text, Libc.ENOENT)
+    realpath(at).path
 end
 
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
@@ -266,7 +290,8 @@ end
 function copytree(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath, follow_symlinks::Bool, into = nothing)
     st = if follow_symlinks stat(base, path) else lstat(base, path) end
     if islink(st)
-        symlink(convert(typeof(topath), readlink(base, path)), tobase, topath)
+        text = linktext(base, path)
+        symlink(if path isa typeof(topath) text else String(convert(typeof(topath), parse(typeof(path), text))) end, tobase, topath)
     elseif isdir(st)
         !isnothing(into) && sameentry(st, base, into, tobase) &&
             throw(ArgumentError("Cannot copy a directory into itself: $path is where the copy is being made."))
@@ -299,12 +324,58 @@ function Base.ismount(path::ActualPath)
     device != updevice || inode == upinode
 end
 
-Base.readlink(path::ActualPath) = readlink(base(path), path.path)
+linktext(path::ActualPath) = linktext(base(path), path.path)
+
+"""
+    readlink(link::Union{Path, Entry, AbstractFileHandle}) -> PlainPath
+
+Return the path that the symbolic link `link` holds, which is relative to the
+directory of `link` unless it is absolute. The link is not followed.
+
+If the text of the link has a `..` after a name that is itself a symbolic link,
+the result is an absolute path from that link's target, as a relative path
+would lead elsewhere.
+"""
+Base.readlink(path::ActualPath) = linkpath(() -> something(parent(path), path), pathtype(path), linktext(path))
+Base.readlink(hdl::AbstractFileHandle) =
+    linkpath(() -> something(parent(@something pathof(hdl) failed("readlink", "", Libc.ENOENT))), pathtype(hdl), linktext(hdl))
+
+# Whether a `..` comes after a name in `names`, which is what a path cannot hold
+function dropsname(names::Names{P}) where {P}
+    named = false
+    for name in names
+        named && name == pseudoparent(P) && return true
+        named = name != pseudoparent(P)
+    end
+    false
+end
+
+# The path that the `text` of a link in `dir()` leads to. A `..` after a name drops that name, unless the name is a
+# symbolic link to somewhere: the path then continues from the link's target.
+function linkpath(dir::F, ::Type{P}, text::String) where {F, P <: PlainPath}
+    up = pseudoparent(P)
+    (isnothing(up) || !occursin(up, text)) && return parse(P, text)
+    from, names = steps(P, text)
+    dropsname(names) || return parse(P, text)
+    at = @something from P(pseudoself(P))
+    for name in names
+        if name != up
+            at = joinname(at, name)
+            continue
+        end
+        if !isnothing(basename(at)) && at != P(pseudoself(P))
+            here = if isabsolute(at) FilePath(filesystem(dir()), at) else joinpath(dir(), at) end
+            islink(lstat(here)) && ispath(stat(here)) && (at = realpath(here).path)
+        end
+        at = something(parent(at), at)
+    end
+    at
+end
 
 function Base.symlink(target::PlainPath, link::ActualPath)
     target isa pathtype(link) ||
         throw(ArgumentError("Cannot make $link a link to $target, a $(typeof(target)): paths there are of type $(pathtype(link))."))
-    symlink(target, base(link), link.path)
+    symlink(String(target), base(link), link.path)
     link
 end
 
@@ -354,9 +425,11 @@ handle(fs::AbstractFilesystem{PathHandle{F, P}}, path::P; read::Bool = false, wr
        follow::Bool = true) where {F, P <: PlainPath{Unhandleable}} =
     PathHandle(fs, path, follow)
 
-for f in (:(Base.lstat), :(Base.readlink), :(Base.open))
+for f in (:(Base.lstat), :linktext, :(Base.open))
     @eval $f(hdl::PathHandle; kwargs...) = $f(hdl.fs, hdl.path; kwargs...)
 end
+
+Base.pathof(hdl::PathHandle) = FilePath(hdl.fs, hdl.path)
 
 Base.stat(hdl::PathHandle) = present(if hdl.follow stat(hdl.fs, hdl.path) else lstat(hdl.fs, hdl.path) end, hdl.path)
 
@@ -366,12 +439,12 @@ for (f, arguments) in METADATA
     @eval $f(hdl::PathHandle{F, P}, path::P, $(arguments...)) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path), $(names...))
 end
 
-for f in (:handle, :children, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
+for f in (:handle, :children, :(Base.stat), :(Base.lstat), :linktext, :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm),
           :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(hdl::PathHandle{F, P}, path::P; kwargs...) where {F, P <: PlainPath{Unhandleable}} = $f(hdl.fs, joinpath(hdl.path, path); kwargs...)
 end
 
-Base.symlink(target::P, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
+Base.symlink(target::String, hdl::PathHandle{F, P}, path::P) where {F, P <: PlainPath{Unhandleable}} =
     symlink(target, hdl.fs, joinpath(hdl.path, path))
 
 # Operations with two ends, either of which may be a `PathHandle`

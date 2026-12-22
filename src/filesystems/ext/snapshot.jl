@@ -56,7 +56,7 @@ filesystem(hdl::ObjectHandle) = hdl.fs
 function record!(store::ObjectStore, path::ActualPath)
     st = lstat(path)
     if islink(st)
-        TreeEntry(basename(path), S_IFLNK | 0o777, keep!(store.blobs, Vector{UInt8}(String(readlink(path)))))
+        TreeEntry(basename(path), S_IFLNK | 0o777, keep!(store.blobs, Vector{UInt8}(linktext(path))))
     elseif isdir(st)
         entries = sort!([record!(store, joinpath(child)) for child in children(path)]; by = entry -> entry.name)
         TreeEntry(basename(path), S_IFDIR | 0o755, keep!(store.trees, entries))
@@ -83,14 +83,15 @@ trail(fs::SnapshotFilesystem) = [(fs.root, UInt16(S_IFDIR | 0o755))]
 trail(hdl::ObjectHandle) = [(hdl.id, hdl.mode)]
 
 """
-    descend(fs::SnapshotFilesystem, from::Vector, path::PosixPath, follow::Bool) -> Vector
+    descend(fs::SnapshotFilesystem, from::Vector, path::Union{PosixPath, String}, follow::Bool) -> Vector
 
-The objects passed through in resolving `path` from the last of `from`, each
-with its mode, the last being what `path` leads to.
+The objects passed through in resolving `path`, or the text of a link, from the
+last of `from`, each with its mode, the last being what `path` leads to.
 """
-function descend(fs::SnapshotFilesystem, from::Vector{Tuple{UInt64, UInt16}}, path::PosixPath, follow::Bool, hops::Int = 0)
+function descend(fs::SnapshotFilesystem, from::Vector{Tuple{UInt64, UInt16}}, path::Union{PosixPath, String}, follow::Bool, hops::Int = 0)
     hops > MAX_SYMLINK_HOPS && failed("resolve", path, Libc.ELOOP)
-    passed, names = if isabsolute(path) trail(fs) else copy(from) end, components(path)
+    top, walked = steps(PosixPath, String(path))
+    passed, names = if isnothing(top) copy(from) else trail(fs) end, collect(walked)
     for (index, name) in enumerate(names)
         if name == pseudoparent(PosixPath)
             length(passed) > 1 || first(first(passed)) == fs.root || failed("resolve", path, Libc.EXDEV)
@@ -102,7 +103,7 @@ function descend(fs::SnapshotFilesystem, from::Vector{Tuple{UInt64, UInt16}}, pa
         isnothing(found) && failed("resolve", path, Libc.ENOENT)
         entry = entries[found]
         if entry.mode & 0o170000 == S_IFLNK && (follow || index < length(names))
-            passed = descend(fs, passed, PosixPath(String(copy(fs.store.blobs[entry.id]))), true, hops + 1)
+            passed = descend(fs, passed, String(copy(fs.store.blobs[entry.id])), true, hops + 1)
         else
             push!(passed, (entry.id, entry.mode))
         end
@@ -129,9 +130,9 @@ function Base.open(hdl::ObjectHandle; kwargs...)
     IOBuffer(hdl.fs.store.blobs[hdl.id])
 end
 
-function Base.readlink(hdl::ObjectHandle)
+function linktext(hdl::ObjectHandle)
     islink(hdl) || failed("readlink", "", Libc.EINVAL)
-    PosixPath(String(copy(hdl.fs.store.blobs[hdl.id])))
+    String(copy(hdl.fs.store.blobs[hdl.id]))
 end
 
 function children(base::SnapshotBase, path::PosixPath)
@@ -142,7 +143,7 @@ end
 
 Base.stat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path)))
 Base.lstat(base::SnapshotBase, path::PosixPath) = orabsent(() -> stat(handle(base, path; follow = false)))
-Base.readlink(base::SnapshotBase, path::PosixPath) = readlink(handle(base, path; follow = false))
+linktext(base::SnapshotBase, path::PosixPath) = linktext(handle(base, path; follow = false))
 
 function Base.open(base::SnapshotBase, path::PosixPath; kwargs...)
     modifies(openoptions(; kwargs...)) && unsupported("open", base, path)

@@ -331,11 +331,22 @@ end
 
 Base.lstat(base::LocalBase, path::PosixPath) = statat(dirfd(base), path, AT_SYMLINK_NOFOLLOW)
 
-Base.symlink(target::PosixPath, base::LocalBase, path::PosixPath) =
-    checked("symlink", path, @ccall gc_safe = true symlinkat(target::Ptr{UInt8}, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
+Base.symlink(target::String, base::LocalBase, path::PosixPath) =
+    checked("symlink", path, @ccall gc_safe = true symlinkat(target::Cstring, dirfd(base)::RawFD, path::Ptr{UInt8})::Cint)
 
-Base.readlink(base::LocalBase, path::PosixPath) = PosixPath(readlinkat(dirfd(base), path))
-Base.readlink(hdl::LocalFileHandle) = PosixPath(handlelink(dirfd(hdl)))
+linktext(base::LocalBase, path::PosixPath) = readlinkat(dirfd(base), path)
+linktext(hdl::LocalFileHandle) = handlelink(dirfd(hdl))
+
+# The kernel resolves the text, and tells where that led
+function Base.realpath(base::LocalBase, text::AbstractString)
+    fd = @ccall gc_safe = true openat(dirfd(base)::RawFD, text::Cstring, (O_PATH | O_CLOEXEC)::Cint; 0::Cint)::RawFD
+    reinterpret(Int32, fd) < 0 && failed("realpath", text)
+    try
+        descriptorpath(fd)
+    finally
+        @ccall close(fd::RawFD)::Cint
+    end
+end
 
 function readlinkat(dirfd::RawFD, name)
     target = Vector{UInt8}(undef, 256)

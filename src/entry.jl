@@ -57,9 +57,11 @@ for f in (:filemode, :filesize, :mtime, :ctime)
     @eval Base.$f(entry::Entry) = $f(present(stat(entry), entry.name))
 end
 
-for f in (:handle, :(Base.open), :(Base.readlink), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+for f in (:handle, :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
     @eval $f(entry::Entry; kwargs...) = through($f, entry; kwargs...)
 end
+
+Base.readlink(entry::Entry) = linkpath(() -> entry.at, pathtype(entry.at), through(linktext, entry))
 
 # Listings
 

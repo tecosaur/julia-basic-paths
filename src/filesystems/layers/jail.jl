@@ -34,28 +34,21 @@ origin(hdl::LayerHandle{<:JailedFilesystem}) = hdl.handle
 
 duplicate(::JailedFilesystem{F, H, P}, hdl::H) where {F, H, P} = handle(hdl, P(pseudoself(P)))
 
-function components(path::P) where {P <: PlainPath}
-    names = String[]
-    for segment in Iterators.drop(path, Int(isabsolute(path)))
-        segment == pseudoself(P) || push!(names, String(segment))
-    end
-    names
-end
-
 # What `inroot` gives for `path` from `start`, where the filesystem within can itself resolve that without leaving the jail
-shortcut(inroot, ::JailedFilesystem, start, path::PlainPath, follow::Bool) = nothing
-shortcut(inroot::F, jail::JailedFilesystem{LocalFilesystem}, start::LocalFileHandle, path::PlainPath, follow::Bool) where {F} =
-    if isabsolute(path) || start === jail.root inroot(jail.root, String(path), follow) end
+shortcut(inroot, ::JailedFilesystem, start, path::Union{PlainPath, String}, follow::Bool) = nothing
+shortcut(inroot::F, jail::JailedFilesystem{LocalFilesystem}, start::LocalFileHandle, path::Union{PlainPath, String}, follow::Bool) where {F} =
+    if start === jail.root || !isempty(rootprefix(PosixPath, String(path))) inroot(jail.root, String(path), follow) end
 
 """
-    descend(jail::JailedFilesystem, from::H, path::P, [hops::Int]) -> H
+    descend(jail::JailedFilesystem, from::H, path::Union{P, String}, [hops::Int]) -> H
 
-A handle to what `path` leads to from `from` within `jail`, through every
-symbolic link on the way, the last included.
+A handle to what `path`, or the text of a link, leads to from `from` within
+`jail`, through every symbolic link on the way, the last included.
 """
-function descend(jail::JailedFilesystem{F, H, P}, from::H, path::P, hops::Int = 0) where {F, H, P}
+function descend(jail::JailedFilesystem{F, H, P}, from::H, path::Union{P, String}, hops::Int = 0) where {F, H, P}
     hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
-    start, names = if isabsolute(path) jail.root else from end, components(path)
+    top, names = steps(P, String(path))
+    start = if isnothing(top) from else jail.root end
     isempty(names) && return duplicate(jail, start)
     direct = shortcut(openinroot, jail, start, path, true)
     isnothing(direct) || return direct
@@ -66,33 +59,34 @@ function descend(jail::JailedFilesystem{F, H, P}, from::H, path::P, hops::Int = 
     current
 end
 
-function step(jail::JailedFilesystem{F, H, P}, dir::H, name::String, hops::Int) where {F, H, P}
+function step(jail::JailedFilesystem{F, H, P}, dir::H, name::SubString{String}, hops::Int) where {F, H, P}
     if name == pseudoparent(P)
         return if samefile(stat(dir), stat(jail.root)) duplicate(jail, dir) else handle(dir, P(name)) end
     end
     hdl = handle(dir, P(name); follow = false)
     islink(stat(hdl)) || return hdl
-    target = readlink(hdl)
+    target = linktext(hdl)
     close(hdl)
     descend(jail, dir, target, hops + 1)
 end
 
 """
-    slot(jail::JailedFilesystem, from::H, path::P, follow::Bool) -> (H, Union{P, Nothing})
+    slot(jail::JailedFilesystem, from::H, path::Union{P, String}, follow::Bool) -> (H, Union{P, Nothing})
 
-A handle to the directory within `jail` that holds what `path` names from
-`from`, and its name there, which is not that of a symbolic link if `follow`.
-The name is `nothing` where `path` itself can only be a directory.
+A handle to the directory within `jail` that holds what `path`, or the text of
+a link, names from `from`, and its name there, which is not that of a symbolic
+link if `follow`. The name is `nothing` where `path` itself can only be a
+directory.
 """
-function slot(jail::JailedFilesystem{F, H, P}, from::H, path::P, follow::Bool, hops::Int = 0) where {F, H, P}
+function slot(jail::JailedFilesystem{F, H, P}, from::H, path::Union{P, String}, follow::Bool, hops::Int = 0) where {F, H, P}
     hops > MAX_SYMLINK_HOPS && failed("resolve", "", Libc.ELOOP)
-    names = components(path)
-    (isempty(names) || last(names) == pseudoparent(P)) && return descend(jail, from, path, hops), nothing
-    dir, name = descend(jail, from, parent(path), hops), P(last(names))
+    held, above = final(last(steps(P, String(path))))
+    (isnothing(held) || held == pseudoparent(P)) && return descend(jail, from, path, hops), nothing
+    dir, name = descend(jail, from, above, hops), P(held)
     follow || return dir, name
     islink(lstat(dir, name)) || return dir, name
     try
-        slot(jail, dir, readlink(dir, name), true, hops + 1)
+        slot(jail, dir, linktext(dir, name), true, hops + 1)
     finally
         close(dir)
     end
@@ -194,7 +188,15 @@ Base.lstat(base::JailBase, path::AbstractPath) = statwithin(base, path, false)
 # One name beneath a handle, unfollowed, is in the directory of that handle and nowhere else
 Base.lstat(hdl::LayerHandle{<:JailedFilesystem}, path::PlainPath) =
     if isname(path) lstat(hdl.handle, path) else statwithin(hdl, path, false) end
-Base.readlink(base::JailBase, path::AbstractPath) = resolved(readlink, base, path; follow = false)
-Base.symlink(target::PlainPath, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
+linktext(base::JailBase, path::AbstractPath) = resolved(linktext, base, path; follow = false)
+Base.symlink(target::String, base::JailBase, path::AbstractPath) = placed((dir, name) -> symlink(target, dir, name), base, path)
+
+# Where a handle is from the root of its jail, which is nowhere once it has been moved out
+function Base.pathof(hdl::LayerHandle{<:JailedFilesystem})
+    jail = filesystem(hdl)
+    at, top = pathof(hdl.handle), pathof(jail.root)
+    (isnothing(at) || isnothing(top) || !(at.path == top.path || startswith(at.path, top.path))) && return
+    FilePath(jail, joinpath(something(root(top.path)), relpath(at.path, top.path)))
+end
 
 Base.close(jail::JailedFilesystem) = close(jail.root)

@@ -74,7 +74,7 @@ typegroup
     """
     mutable struct Inode
         const number::UInt
-        const content::Union{Blocks, Dict{String, Node}, PosixPath}
+        const content::Union{Blocks, Dict{String, Node}, String}
         mode::UInt16
         mtime::Float64
         ctime::Float64
@@ -141,7 +141,7 @@ members(dir::Node) = dir.inode.content::Dict{String, Node}
 function census(node::Node)
     content = node.inode.content
     content isa Blocks && return 0, 1, 0
-    content isa PosixPath && return 0, 0, 1
+    content isa String && return 0, 0, 1
     mapreduce(census, (counted, more) -> map(+, counted, more), values(content); init = (1, 0, 0))
 end
 
@@ -183,6 +183,8 @@ function Base.convert(::Type{MemoryFilepath}, hdl::MemoryFileHandle)
     MemoryFilepath(hdl.fs, '/' * join(segments, '/'))
 end
 
+Base.pathof(hdl::MemoryFileHandle) = if @lock(hdl.fs.lock, hdl.node.live) convert(MemoryFilepath, hdl) end
+
 function Base.show(io::IO, hdl::MemoryFileHandle)
     show(io, handle)
     print(io, '(')
@@ -200,8 +202,16 @@ component, and return the node reached or `nothing` if a component is missing.
 
 Requires `fs.lock` to be held. Fails with `ENOTDIR` and `ELOOP`.
 """
-function lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0)
-    for segment in path
+lookup(fs::MemoryFilesystem, node::Node, path::PlainPath, hops::Int = 0) = lookup(fs, node, path, path, hops)
+
+# By the text of a link, in which a `..` is where it was written
+function lookup(fs::MemoryFilesystem, node::Node, text::String, hops::Int)
+    top, names = steps(PosixPath, text)
+    lookup(fs, if isnothing(top) node else fs.root end, names, text, hops)
+end
+
+function lookup(fs::MemoryFilesystem, node::Node, segments, path, hops::Int)
+    for segment in segments
         segment == pseudoself(PosixPath) && continue
         dir = follow(fs, node, hops)
         isnothing(dir) && return
@@ -221,7 +231,7 @@ end
 function follow(fs::MemoryFilesystem, node::Node, hops::Int = 0)
     while true
         target = node.inode.content
-        target isa PosixPath || return node
+        target isa String || return node
         hops < MAX_SYMLINK_HOPS || failed("lookup", "", Libc.ELOOP)
         node = lookup(fs, node.parent, target, hops += 1)
         isnothing(node) && return
@@ -288,7 +298,7 @@ children(base::MemoryBase, path::PosixPath) = listed(first(origin(base, path)), 
 # Requires `fs.lock` to be held
 function statnode(node::Node)
     (; number, content, mode, mtime, ctime, links) = live(node).inode
-    size = if content isa Blocks length(content) elseif content isa PosixPath ncodeunits(String(content)) else sizeof(UInt) * length(content) end
+    size = if content isa Blocks length(content) elseif content isa String ncodeunits(content) else sizeof(UInt) * length(content) end
     PosixStat(1, number, mode, links, 0, 0, 0, size, 512, cld(size, 512), mtime, ctime)
 end
 
@@ -526,18 +536,18 @@ function Base.lstat(hdl::MemoryFileHandle, path::PosixPath)
     end
 end
 
-function Base.symlink(target::PosixPath, base::MemoryBase, path::PosixPath)
+function Base.symlink(target::String, base::MemoryBase, path::PosixPath)
     fs, start = origin(base, path)
     @lock fs.lock create!(fs, start, path, target, S_IFLNK | 0o777)
     nothing
 end
 
-Base.readlink(base::MemoryBase, path::PosixPath) = linktarget(first(origin(base, path)), locate(base, path, false))
-Base.readlink(hdl::MemoryFileHandle) = (checkopen(hdl); linktarget(hdl.fs, hdl.node))
+linktext(base::MemoryBase, path::PosixPath) = linktext(first(origin(base, path)), locate(base, path, false))
+linktext(hdl::MemoryFileHandle) = (checkopen(hdl); linktext(hdl.fs, hdl.node))
 
-function linktarget(fs::MemoryFilesystem, node::Node)
+function linktext(fs::MemoryFilesystem, node::Node)
     target = @lock fs.lock live(node).inode.content
-    target isa PosixPath || failed("readlink", "", Libc.EINVAL)
+    target isa String || failed("readlink", "", Libc.EINVAL)
     target
 end
 
@@ -578,7 +588,12 @@ create!(fs::MemoryFilesystem, start::Node, path::PosixPath, content, mode::Integ
 
 function newfile!(fs::MemoryFilesystem, start::Node, path::PosixPath, mode::Integer = 0o664)
     link = lookup(fs, start, path)
-    isnothing(link) || return newfile!(fs, link.parent, link.inode.content::PosixPath, mode) # a dangling link: create its target
+    if !isnothing(link) # a dangling link: create its target
+        name, above = final(last(steps(PosixPath, link.inode.content::String)))
+        (isnothing(name) || name == pseudoparent(PosixPath)) && failed("create", path, Libc.ENOENT)
+        dir = follow(fs, lookup(fs, link.parent, above, 1), 1)
+        return newfile!(fs, existing(dir, path), segment(PosixPath, String(name)), mode)
+    end
     create!(fs, start, path, Blocks(Vector{UInt8}[], fs.spare, 0), S_IFREG | mode & 0o7777)
 end
 

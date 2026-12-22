@@ -4,7 +4,7 @@ Serving a filesystem to the kernel, in the FUSE protocol of `linux/fuse.h`.
 module FUSE
 
 using ..Paths: S_IFMT, S_IFREG
-using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, PosixStat, errorcode, root, handle, children, utime, ESTALE
+using ..Paths: AbstractFilesystem, AbstractFileHandle, PlainPath, Unhandleable, ActualPath, LocalFilepath, SystemFailure, PosixStat, errorcode, root, handle, children, linktext, utime, ESTALE
 
 const FUSE_MAJOR = 7
 const FUSE_MINOR = 31
@@ -462,7 +462,7 @@ end
 
 getattr(mount::Mount, id::UInt64, body) = AttrOut(0, 0, 0, attributes(PosixStat(stat(node(mount, id).handle)), id))
 
-readtarget(mount::Mount, id::UInt64, body) = String(readlink(node(mount, id).handle))
+readtarget(mount::Mount, id::UInt64, body) = linktext(node(mount, id).handle)
 
 const O_ACCMODE, O_WRONLY, O_EXCL, O_TRUNC, O_APPEND = 0x3, 0x1, 0x80, 0x200, 0x400
 
@@ -549,10 +549,10 @@ function makedirectory(mount::Mount, parent::UInt64, body)
     entered(mount, parent, entryname)
 end
 
-function makelink(mount::Mount, parent::UInt64, body)
-    entryname, target = names(mount, body)
-    symlink(target, node(mount, parent).handle, entryname)
-    entered(mount, parent, entryname)
+function makelink(mount::Mount{H, P}, parent::UInt64, body) where {H, P}
+    name, target = split(String(body[1:findlast(iszero, body) - 1]), '\0')
+    symlink(String(target), node(mount, parent).handle, P(name))
+    entered(mount, parent, P(name))
 end
 
 function create(mount::Mount, parent::UInt64, body)

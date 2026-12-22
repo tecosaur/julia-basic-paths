@@ -21,7 +21,7 @@ function tally!(base, operation::Symbol)
     calls[key] = get(calls, key, 0) + 1
 end
 
-for f in (:handle, :(Base.stat), :(Base.lstat), :(Base.readlink), :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm))
+for f in (:handle, :(Base.stat), :(Base.lstat), :linktext, :(Base.open), :(Base.mkdir), :(Base.touch), :(Base.rm))
     operation = QuoteNode(Symbol(last(split(string(f), '.'))))
     @eval function $f(base::CountingBase, path::AbstractPath; kwargs...)
         tally!(base, $operation)
@@ -42,7 +42,7 @@ for f in (:(Base.stat), :(Base.open))
     end
 end
 
-function Base.symlink(target::PlainPath, base::CountingBase, path::AbstractPath)
+function Base.symlink(target::String, base::CountingBase, path::AbstractPath)
     tally!(base, :symlink)
-    @invoke symlink(target::PlainPath, base::LayerBase, path::AbstractPath)
+    @invoke symlink(target::String, base::LayerBase, path::AbstractPath)
 end

@@ -79,7 +79,7 @@ function PosixPath(components::AbstractVector{<:AbstractString})
 end
 
 Base.@assume_effects :foldable function PosixPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(PosixPath, path)); separators = ('/',),
+    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(PosixPath, path)); separators = separators(PosixPath),
                                                 validate = segment -> validate_path(PosixPath, segment, false))
     PosixPath(GenericPlainPath{PosixPath}(data, rootsep, lastsep))
 end
@@ -124,7 +124,7 @@ function WindowsPath(components::AbstractVector{<:AbstractString})
 end
 
 Base.@assume_effects :foldable function WindowsPath(path::String)
-    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(WindowsPath, path)); separators = ('\\', '/'),
+    (; data, rootsep, lastsep) = parsepath(path, ncodeunits(rootprefix(WindowsPath, path)); separators = separators(WindowsPath),
                                                 validate = segment -> validate_path(WindowsPath, segment, false))
     WindowsPath(GenericPlainPath{WindowsPath}(data, rootsep, lastsep))
 end
@@ -145,6 +145,51 @@ function rootprefix(::Type{WindowsPath}, path::AbstractString)
 end
 
 Base.parse(::Type{WindowsPath}, path::AbstractString) = WindowsPath(path)
+
+separators(::Type{P}) where {P <: PlainPath} = (separator(P),)
+separators(::Type{WindowsPath}) = ('\\', '/')
+
+# The names in `text` from its byte `from` on, as a `P` separates them, but for the empty and the `.`
+struct Names{P <: PlainPath}
+    text::String
+    from::Int
+end
+
+Base.IteratorSize(::Type{<:Names}) = Base.SizeUnknown()
+Base.eltype(::Type{<:Names}) = SubString{String}
+Base.isempty(names::Names) = isnothing(iterate(names))
+
+function Base.iterate(names::Names{P}, start::Int = names.from) where {P}
+    (; text), seps = names, map(UInt8, separators(P))
+    while start <= ncodeunits(text)
+        stop = something(findnext(in(seps), codeunits(text), start), ncodeunits(text) + 1)
+        name = Base.raw_substring(text, start, stop - start)
+        start = stop + 1
+        isempty(name) || name == pseudoself(P) || return name, start
+    end
+end
+
+# The last of `names`, if there is one, and the text that comes before it
+function final(names::Names)
+    found = nothing
+    for name in names
+        found = name
+    end
+    isnothing(found) && return nothing, names.text
+    found, names.text[1:first(only(parentindices(found))) - 1]
+end
+
+"""
+    steps(::Type{P<:PlainPath}, text::String) -> (Union{P, Nothing}, Names{P})
+
+The root that `text` starts from, if it has one, and the names after it in the
+order that a filesystem walks them. Unlike the segments of a path, each `..`
+is where it was written.
+"""
+function steps(::Type{P}, text::String) where {P <: PlainPath}
+    prefix = rootprefix(P, text)
+    if isempty(prefix) nothing else parse(P, prefix) end, Names{P}(text, ncodeunits(prefix) + 1)
+end
 
 """
     parsepath(path::String, rootlen::Int; separators, validate, pseudoself = ".", pseudoparent = "..")

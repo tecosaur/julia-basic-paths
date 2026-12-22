@@ -150,15 +150,24 @@ each also of a handle itself, as `chmod(handle, mode)`.
 
 ```julia
 lstat(base, path) :: AbstractStatus # of a symbolic link, not its target
-symlink(target, base, path)
-readlink(base, path) :: typeof(target)
+symlink(text::String, base, path)
+linktext(base, path) :: String
 hardlink(base, path, tobase, topath)
 ```
 
-A handle taken with `follow = false` refers to a symbolic link itself where
-`path` leads to one, and implements `readlink`.
+A symbolic link holds text, which is kept as it is given: a `..` after a name
+in it leads to the parent of wherever that name leads, which a path cannot
+say. A handle taken with `follow = false` refers to a symbolic link itself
+where `path` leads to one, and implements `linktext`.
 
-From these comes `islink`. Without them, `lstat` is `stat`. Like `stat`,
+From these come `islink`, `readlink` and `realpath`. A handle that can tell
+where it is also implements
+
+```julia
+pathof(handle) :: Union{FilePath, Nothing} # nothing once it has been removed
+```
+
+Without them, `lstat` is `stat`. Like `stat`,
 `lstat` of a path that leads nowhere is not an error.
 
 ### Variation between filesystems
@@ -568,9 +577,10 @@ Base.lstat(base::FilesystemBase, path::AbstractPath) = stat(base, path)
 Base.lstat(hdl::AbstractFileHandle) = stat(hdl)
 Base.islink(hdl::AbstractFileHandle) = islink(lstat(hdl))
 
-Base.symlink(::AbstractPath, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
-Base.readlink(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
-Base.readlink(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
+Base.symlink(::String, base::FilesystemBase, path::AbstractPath) = unsupported("symlink", base, path)
+linktext(base::FilesystemBase, path::AbstractPath) = unsupported("readlink", base, path)
+linktext(hdl::AbstractFileHandle) = unsupported("readlink", hdl, "")
+Base.pathof(hdl::AbstractFileHandle) = unsupported("pathof", hdl, "")
 Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, ::AbstractPath) = unlinked("hardlink", base, path, tobase)
 
 """
