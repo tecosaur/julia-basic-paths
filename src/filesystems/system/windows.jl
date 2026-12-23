@@ -195,9 +195,12 @@ const LocalBase = Union{LocalFilesystem, LocalFileHandle}
 
 # The root handle and WTF-16 name that `NtCreateFile` resolves
 target(::LocalFilesystem, path::WindowsPath) = C_NULL, transcode(UInt16, ntpath(String(path)))
-# NT names have no `.`: the empty name is the directory itself
-target(hdl::LocalFileHandle, path::WindowsPath) =
-    (checkopen(hdl); (hdl.fd, transcode(UInt16, if String(path) == pseudoself(WindowsPath) "" else String(path) end)))
+# NT names have neither `.`, where the empty name is the directory itself, nor `..`, which is gone up by the path of the handle
+function target(hdl::LocalFileHandle, path::WindowsPath)
+    checkopen(hdl)
+    iszero(first(leadingparents(genericpath(path)))) || return target(LocalFilesystem(), WindowsPath(fullpath(hdl, path)))
+    hdl.fd, transcode(UInt16, if String(path) == pseudoself(WindowsPath) "" else String(path) end)
+end
 
 access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
 
@@ -357,17 +360,16 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     io
 end
 
-function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, name::AbstractString; lock::Bool = true, exclusive::Bool = false, kwargs...)
+function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}; lock::Bool = true, exclusive::Bool = false, kwargs...)
     opts = openoptions(; kwargs...)
-    io = crtio(ntopen(root, transcode(UInt16, name), desiredaccess(opts), if exclusive FILE_CREATE else createdisposition(opts) end,
+    io = crtio(ntopen(root, wname, desiredaccess(opts), if exclusive FILE_CREATE else createdisposition(opts) end,
                       FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT),
                opts.append)
     io._dolock = lock
     io
 end
 
-Base.open(::LocalFilesystem, path::WindowsPath; kwargs...) = openio(C_NULL, ntpath(String(path)); kwargs...)
-Base.open(hdl::LocalFileHandle, path::WindowsPath; kwargs...) = (checkopen(hdl); openio(hdl.fd, String(path); kwargs...))
+Base.open(base::LocalBase, path::WindowsPath; kwargs...) = openio(target(base, path)...; kwargs...)
 
 # Directory iterator
 

@@ -1778,15 +1778,23 @@ end
     fs = Paths.CachedFilesystem(source, copies)
     C(s) = Paths.FilePath(fs, P(s))
     opens() = get(source.calls, (:open, true), 0) + get(source.calls, (:open, false), 0)
+    age(path) = Paths.utime(path, time() - 60, time() - 60) # a file only just changed is not kept
+    age(p"$mem/d/f")
     @test read(C("/d/f"), String) == read(C("/d/f"), String) == "first" && opens() == 1 && source.calls[(:stat, true)] == 2
     hdl = handle(C("/d/f"))
     @test read(hdl, String) == "first" && read(Paths.RelativePath(handle(C("/d")), P("f")), String) == "first" && opens() == 1
     @test only(read(entry, String) for entry in Paths.children(C("/d"))) == "first" && opens() == 1
-    sleep(0.01); write(p"$mem/d/f", "second")
+    write(p"$mem/d/f", "second"); age(p"$mem/d/f")
     @test read(C("/d/f"), String) == "second" && read(hdl, String) == "second" && opens() == 2
-    write(C("/d/g"), "written through")
+    write(C("/d/g"), "written through"); age(p"$mem/d/g")
     @test read(p"$mem/d/g", String) == "written through" && read(C("/d/g"), String) == "written through" && length(collect(Paths.children(copies))) == 2
     @test isdir(C("/d")) && filesize(C("/d/f")) == 6
+    # Changed again within one tick of a clock, a file has the size and time that it had before
+    now = time()
+    for content in ("one", "two")
+        write(p"$mem/d/h", content); Paths.utime(p"$mem/d/h", now, now)
+        @test read(C("/d/h"), String) == content
+    end
 end
 
 struct PlainRemovals{F <: Paths.AbstractFilesystem, H <: Paths.AbstractFileHandle} <: Paths.PassthroughFilesystem{F, Paths.LayerHandle{PlainRemovals{F, H}, H}}
@@ -2082,7 +2090,8 @@ end
         dir = parse(Paths.LocalFilepath, realpath(tmp))
         write(p"$dir/f", "x"); hardlink(p"$dir/f", p"$dir/other"); mkdir(p"$dir/d")
         held, within = handle(p"$dir/f"), handle(p"$dir/d")
-        @test `cat $(p"$dir/f") $held $within $(p"$within/g")` == `cat $tmp/f $tmp/f $tmp/d $tmp/d/g`
+        at = String(dir) # which is not `tmp` where that is reached through a link, as on macOS
+        @test `cat $(p"$dir/f") $held $within $(p"$within/g")` == `cat $at/f $at/f $at/d $at/d/g`
         @test @ccall(strlen(p"$dir/f"::Cstring)::Csize_t) == ncodeunits(String(p"$dir/f"))
         rm(p"$dir/f"); rm(p"$dir/d") # the file has a name still, but not the one that the handle was taken by
         @test isnothing(pathof(held)) && isnothing(pathof(within))
@@ -2102,7 +2111,7 @@ end
     @test_throws "already a handle" handle(held; write = true)
     @test_throws "already a handle" handle(identity, held; read = true)
     mktempdir() do tmp
-        path = joinpath(parse(Paths.LocalFilepath, tmp), P("f"))
+        path = joinpath(parse(Paths.LocalFilepath, tmp), p"f")
         write(path, "x")
         for options in ((;), (; read = true))
             closed = handle(path; options...)
@@ -2183,9 +2192,11 @@ end
         @test_throws ArgumentError realpath(Paths.LocalFilesystem(), "a\0b")
         jail = Paths.root(Paths.JailedFilesystem(dir))
         follows(jail)
-        rooted = Paths.OPENAT2_AVAILABLE[]
-        Paths.OPENAT2_AVAILABLE[] = false # the jail then walks each name itself
-        try follows(jail) finally Paths.OPENAT2_AVAILABLE[] = rooted end
+        if Sys.islinux() # elsewhere the jail always walks each name itself
+            rooted = Paths.OPENAT2_AVAILABLE[]
+            Paths.OPENAT2_AVAILABLE[] = false
+            try follows(jail) finally Paths.OPENAT2_AVAILABLE[] = rooted end
+        end
         cp(p"$dir/root", p"$memory/across")
         @test Paths.linktext(p"$memory/across/l") == "a/../target"
         write(p"$dir/gone", "x")

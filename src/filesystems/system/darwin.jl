@@ -69,7 +69,10 @@ const MAXPATHLEN = 1024
 
 function handlepath(fd::RawFD)
     path = Vector{UInt8}(undef, MAXPATHLEN)
-    (@ccall gc_safe = true fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0 && failed("locate", "")
+    if (@ccall gc_safe = true fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0
+        Libc.errno() == Libc.ENOENT || failed("locate", "")
+        return ""
+    end
     GC.@preserve path unsafe_string(pointer(path))
 end
 

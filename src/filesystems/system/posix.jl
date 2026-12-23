@@ -49,7 +49,8 @@ end
 
 # A path as the kernel gives it: absolute, and already in the form that a `PosixPath` keeps
 kernelpath(path::String) = LocalFilepath(PosixPath(GenericPlainPath{PosixPath}(path, 1)))
-descriptorpath(fd::RawFD) = kernelpath(handlepath(fd))
+# What has been removed is nowhere, for which Linux gives a path that says so, and other systems none
+descriptorpath(fd::RawFD) = (path = handlepath(fd); kernelpath(if isempty(path) "/ (deleted)" else path end))
 
 function cwd()
     buf = Vector{UInt8}(undef, 256)
