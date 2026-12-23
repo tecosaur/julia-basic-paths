@@ -176,17 +176,18 @@ end
 
 # Handles
 
-# The access and options that a handle for `desired` is opened with
-function opening(desired::UInt32)
+# The access and options that a handle for `desired` is opened with, to what a link leads to if `follow` and else to the link
+function opening(desired::UInt32, follow::Bool)
+    options = FILE_OPEN_FOR_BACKUP_INTENT | if follow 0x00000000 else FILE_OPEN_REPARSE_POINT end
     if iszero(desired) # attribute-only, for metadata queries and relative opens: the analogue of posix `O_PATH`
-        SYNCHRONIZE | FILE_READ_ATTRIBUTES, FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT
-    else
-        desired | SYNCHRONIZE, FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT
+        SYNCHRONIZE | FILE_READ_ATTRIBUTES, options
+    else # synchronous, so that it can back CRT IO
+        SYNCHRONIZE | desired, options | FILE_SYNCHRONOUS_IO_NONALERT
     end
 end
 
-function openat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
-    access, options = opening(desired)
+function openat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32, follow::Bool)
+    access, options = opening(desired, follow)
     finalizer(close, LocalFileHandle(ntopen(root, wname, access, FILE_OPEN, options), access, true))
 end
 
@@ -205,18 +206,20 @@ end
 access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
 
 """
-    handle(base, path::WindowsPath; read::Bool = false, write::Bool = false)
+    handle(base, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true)
 
 Open a `LocalFileHandle` with the requested access (defaulting to none, the
-analogue of posix `O_PATH`).
-
-Attribute-only handles (no access) are opened on the reparse point itself
-(like posix `O_NOFOLLOW`) and without synchronous IO. IO-capable handles are
-opened synchronously and follow symlinks, so that they can back CRT IO.
+analogue of posix `O_PATH`), to what a symbolic link or junction leads to. With
+`follow = false` it is to the link itself, which can be neither read nor
+written: that is `ELOOP`, as on posix.
 """
-# FIXME: `follow` is not honoured: a handle with no access never follows, and one with access always does
-handle(base::LocalBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true) =
-    openat(target(base, path)..., access(read, write))
+function handle(base::LocalBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true)
+    readable = if follow || !(read || write) 0x00000000 else FILE_READ_ATTRIBUTES end # to see whether it is a link
+    hdl = openat(target(base, path)..., access(read, write) | readable, follow)
+    (iszero(readable) || !islink(hdl)) && return hdl
+    close(hdl)
+    throw(failure("open", path, Libc.ELOOP))
+end
 
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
@@ -476,9 +479,9 @@ function kind(attrs::UInt32)
     if iszero(attrs & FILE_ATTRIBUTE_DIRECTORY) S_IFREG else S_IFDIR end
 end
 
-# The `stat` of what `wname` leads to from `root`, opened for `desired`, or of nothing where it leads nowhere
-function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
-    access, options = opening(desired)
+# The `stat` of what `wname` leads to from `root`, through a final link if `follow`, or of nothing where it leads nowhere
+function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, follow::Bool)
+    access, options = opening(0x00000000, follow)
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     if !ntsuccess(status)
         errno = get(ERRNOS, doserror(status), Libc.EIO)
@@ -493,9 +496,8 @@ function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}
     end
 end
 
-# Any real access opens the target of a link, like posix `fstatat` without `AT_SYMLINK_NOFOLLOW`, where no access opens the link itself
-Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., FILE_READ_ATTRIBUTES)
-Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., 0x00000000)
+Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., true)
+Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., false)
 
 # Extra methods: filesystem details
 #
@@ -505,7 +507,7 @@ Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., 0
 # (verified), so for handles the answer is name-based and advisory.
 
 function canopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
-    access, options = opening(desired)
+    access, options = opening(desired, true)
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     ntsuccess(status) && close(LocalFileHandle(fd, access, true))
     ntsuccess(status)

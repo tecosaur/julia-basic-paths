@@ -1934,7 +1934,22 @@ if Sys.iswindows()
         lp = parse(Paths.LocalFilepath, link)
         @test samefile(stat(lp), stat(dir))
         @test !samefile(lstat(lp), stat(dir))
-        @test islink(handle(lp))
+
+        # so does a handle, unless told not to
+        handle(lp) do held
+            @test isdir(held) && !islink(held) && handle(d -> samefile(held, d), dir)
+            @test read(Paths.RelativePath(held, WindowsPath("a.txt")), String) == "hello"
+        end
+        @test handle(islink, lp; follow = false) && !handle(islink, dir; follow = false)
+        @test_throws SystemError handle(lp; read = true, follow = false)
+        @test handle(isfile, joinpath(dir, p"a.txt"); write = true, follow = false)
+        @test realpath(lp) == realpath(dir)
+
+        # going up from where the junction leads, and not from where it is
+        deep = tmp * "_deep"
+        run(`cmd /c mklink /J $deep $(joinpath(tmp, "sub"))`)
+        handle(held -> (@test read(Paths.RelativePath(held, WindowsPath("..\\a.txt")), String) == "hello"), parse(Paths.LocalFilepath, deep))
+        run(`cmd /c rmdir $deep`)
 
         # entry nature: links report their target through stat-based queries
         jentry = only(e for e in Paths.children(parse(Paths.LocalFilepath, dirname(tmp))) if
