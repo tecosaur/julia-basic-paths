@@ -47,13 +47,26 @@ LocalFilepath(components::AbstractVector{<:AbstractString}) = LocalFilepath(Plat
 
 Base.parse(::Type{LocalFilepath}, text::AbstractString) = LocalFilepath(parse(PlatformPath, text))
 
-function Base.show(io::IO, path::LocalFilepath)
-    print(io, "p\"")
-    for (i, segment) in enumerate(path)
-        i > (1 + isone(genericpath(path).rootsep)) && print(io, '/')
-        print(io, segment)
+# `name` as it is written in a path literal, with an escape sequence for each character that cannot be seen
+function literalname(name::AbstractString)
+    out = ""
+    for char in name
+        out *= if isprint(char) && char != '$'
+            char
+        else # a `\` before a `$` is written as two, and an `f` after a character has its number written in full
+            escape = if char == '$' "\\\$" else replace(chop(escape_string(string(char, 'f'))), '\\' => "\$\\") end
+            something(match(r"\\*$", out)).match * escape
+        end
     end
-    print(io, '"')
+    out
+end
+
+# As a literal that gives `path`
+function Base.show(io::IO, path::LocalFilepath)
+    rooted = isone(genericpath(path).rootsep) # at a separator alone, which is written `/` as all are
+    text = '/'^rooted * join(Iterators.map(literalname, Iterators.drop(path, rooted)), '/')
+    escape = if startswith(text, ('~', '@')) '\\' elseif startswith(text, r"\\[~@]") "./" else "" end
+    print(io, "p\"", Base.escape_raw_string(string(escape, text)), '"')
 end
 
 const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}

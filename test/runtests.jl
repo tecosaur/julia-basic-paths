@@ -2089,6 +2089,43 @@ POSIX && @testset "the examples run" begin
     @test all(result -> get(result, :agree, true), [last(last(example)) for example in results if last(last(example)) isa NamedTuple])
 end
 
+@testset "a path literal says what it means" begin
+    literal(source) = Core.eval(@__MODULE__, Meta.parse(source))
+    pure(source) = String(literal(source).path)
+    # At the start `~` and `@` are shorthands, but for a `\` before them, which is a character like any other further in
+    @test p"\@hey" == p"./@hey" && basename(p"\@hey/x") == "x" && pure(raw"""p"\~" """) == "~" && p"\@"posix == P("@")
+    @test pure(raw"""p"a/@b" """) == native("a/@b") && P(["a", "\\@b"]) == p"a/\@b"posix && p"C:\x\@types"win == WindowsPath(["C:", "x", "@types"])
+    @test pure(raw"""p"\$x/a\$b" """) == native("\$x/a\$b")
+    @test_throws raw"p\"\@hey/..." try literal("p\"@hey/x\"") catch err; throw(err isa LoadError ? err.error : err) end
+    # What is interpolated is read as any code is
+    @test pure("p\"a/\$(\\\"\\u00e9\\\")\"") == native("a/é") && pure("p\"\$(\\\"@hey\\\")/b\"") == native("@hey/b")
+    parts = (x = ["a", "b"],)
+    @test p"$(first(parts.x))-$(parts.x[2]).txt"posix == P("a-b.txt")
+    @test_throws Exception literal(raw"""p"a$ b" """)
+    @test_throws Exception literal(raw"""p"a$(b" """)
+    # A `\` before a `$` is read as in a string, in pairs, and as itself anywhere else
+    name = "x"
+    @test p"C:\a\\\$Recycle.Bin"win == WindowsPath(["C:", "a", "\$Recycle.Bin"]) && p"C:\a\\$name"win == p"C:\a\\$name/."win == WindowsPath("C:/a/x")
+    @test p"C:\\$name\b\\$name"win == p"C:/$name/b/$name"win && p"$name\b"win == WindowsPath("x/b")
+    @test p"a\\\$b"posix == P("a\\\$b") && p"a\\$name"posix == P("a\\x") && p"a\\b"posix == P("a\\\\b") && p"\$$name"posix == P("\$x")
+    # and after one it begins an escape, as of a string
+    @test p"caf$\u00e9t"posix == P("café" * "t") && p"$\xc3$\xa9/$\U1f600$\t"posix == P("é/😀\t") && p"a$\u200bb$name$\e"posix == P("a\u200bbx\e")
+    @test p"$\x7e"posix == P("~") && p"a/$\101b"posix == P("a/Ab") && p"$\x7e" == p"\~"
+    @test p"a$\x2fb"posix == P("a/b") # the character it stands for, whichever that is
+    for text in ("a\$\\0", "a\$\\q", "a\$\\", "a\$\\u")
+        @test_throws Exception Core.eval(@__MODULE__, Expr(:macrocall, Symbol("@p_str"), LineNumberNode(1), text))
+    end
+    # A path is shown as a literal that gives it
+    names = ["@hey", "~", "~x", "\$x", "a\nb", "n\xff", "é", "a\u200bb", "\e[31mred", "a b", "\$(1)", "\u0085a", "\U1f600\ue000f", "\xe2\x82", "\u200b\$", "\x01" * "1"]
+    POSIX && append!(names, ["a\"b", "a\\", "a\\\$b", "\\@hey", "\\~", "\\", "a\\\"b", "a\\\e", "\\\\\$x", "\\\xff", "a\\\u200b\\\$"])
+    for name in names, path in (Paths.LocalFilepath([name]), Paths.LocalFilepath(["a", name]), Paths.LocalFilepath([name, "b"]),
+                                joinpath(p"/", Paths.LocalFilepath([name])))
+        @test literal(repr(path)) == path && all(isprint, repr(path))
+    end
+    @test repr(Paths.LocalFilepath(["n\xff", "a\u200bb"])) == "p\"n\$\\xff/a\$\\u200bb\""
+    @test repr(p"\@hey") == raw"""p"\@hey" """[1:end-1] && repr(p"a/b") == "p\"a/b\"" && literal(repr(abspath(p"."))) == abspath(p".")
+end
+
 @testset "a path stays within its filesystem" begin
     a, b = Paths.root(Paths.MemoryFilesystem()), Paths.root(Paths.MemoryFilesystem())
     write(p"$a/x", "x")

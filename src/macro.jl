@@ -7,7 +7,9 @@ Construct a path from a cross-platform literal representation: a
 
 The path should be written in posix style, with `/` as the separator.
 
-Paths starting with `~` will be expanded to the user's home directory.
+A literal that starts with `~` is from the user's home directory, with `@` from
+that of the package it is written in, and with `@.` from that of the file.
+For a name that starts with either character, escape it: `p"\\@name"`.
 
 During construction, the part will be normalised such that:
 - Parent pseudopath segments (`..`) only appear at the start
@@ -20,7 +22,9 @@ Similarly to strings in Julia, `\$` can be used to interpolate *path components*
 A path component can be an `AbstractString` that forms a single path segment
 (alone, or together with the text and strings beside it), an
 `AbstractVector{<:AbstractString}` of path segments, or another path. Literal
-`\$` characters can be escaped with `\\\$`.
+`\$` characters can be escaped with `\\\$`, and a `\\` that comes before a `\$` with
+`\\\\`. Any other `\\` stands for itself, as it is a separator on Windows, and so an
+escape sequence is written after a `\$`: `p"caf\$\\u00e9"`.
 
 When the literal starts with an interpolated path, the result is a path of that
 kind: `p"\$dir/file"` lies within the same filesystem as `dir`, whichever that
@@ -71,7 +75,7 @@ macro p_str(text::String, flag::String = "")
     isnothing(place) || isempty(flag) ||
         throw(ArgumentError(string("The path literal p\"$text\"$flag begins with a place in the local filesystem, ",
                                    "but its flag makes it a pure path. Remove one or the other.")))
-    parts = pieces(rest)
+    parts = pieces(Q, String(rest))
     base = if !isnothing(place)
         place
     elseif first(parts) isa String
@@ -94,6 +98,7 @@ end
 
 # The place that a literal begins with a shorthand for, as an expression, and the text after it
 function shorthand(text::String, mod::Module, source::LineNumberNode)
+    startswith(text, r"\\[~@]") && return nothing, text[2:end]
     name = first(eachsplit(text, '/'))
     startswith(name, ('~', '@')) || return nothing, text
     rest = chopprefix(text, name)
@@ -104,7 +109,7 @@ function shorthand(text::String, mod::Module, source::LineNumberNode)
         Base.var"@__DIR__"(source, mod)
     else
         throw(ArgumentError(string("The path literal p\"$text\" begins with `$name`, which is not one of the shorthands `~`, `@` and `@.`. ",
-                                   "For a segment of that name, interpolate it: p\"\$(\"$name\")/...\".")))
+                                   "For a segment of that name, escape it: p\"\\$name/...\".")))
     end
     isnothing(dir) &&
         throw(ArgumentError(string("The path literal p\"$text\" begins with the directory of ",
@@ -116,37 +121,57 @@ function shorthand(text::String, mod::Module, source::LineNumberNode)
     LocalFilepath(path), rest
 end
 
-"""
-    pieces(text::AbstractString) -> Vector{Union{String, Vector{Any}}}
+# A `$` in a literal, after pairs of `\` that are each one: itself after one more, else beginning an escape sequence or
+# an interpolation
+const DOLLAR = r"((?:\\\\)*)(?:\\(\$)|\$(\\(?:x[[:xdigit:]]{1,2}|u[[:xdigit:]]{1,4}|U[[:xdigit:]]{1,8}|[0-7]{1,3}|[abefnrtv]))?)"
 
-The literal `text` as what is written out between interpolations (separators
-and all) and, for each segment with an interpolation in it, the text and
-expressions that make it up.
+# What `text` has written out, as strings, and between each two of them what is interpolated, as an expression
+function tokens(text::String)
+    found, at = Any[""], 1
+    while true
+        dollar = match(DOLLAR, text, at)
+        isnothing(dollar) && break
+        pairs, itself, escape = dollar
+        char = if isnothing(escape) something(itself, "") else unescape_string(escape) end
+        found[end] *= string(SubString(text, at, prevind(text, dollar.offset)), pairs[1:end÷2], char)
+        at = dollar.offset + ncodeunits(dollar.match)
+        isempty(char) || continue
+        startswith(SubString(text, at), r"[\w(]") ||
+            throw(ArgumentError("The path literal p\"$text\" has a `\$` with neither a value to interpolate nor an escape sequence after it. Write `\\\$` for the character itself."))
+        value, at = Meta.parseatom(text, at)
+        Meta.isexpr(value, (:incomplete, :error)) && throw(last(value.args))
+        push!(found, if value isa String Expr(:string, value) else value end, "")
+    end
+    found[end] *= SubString(text, at)
+    found
+end
+
 """
-function pieces(text::AbstractString)
-    read = Meta.parse(string("\"\"\"", replace(text, r"\\(?!\$)" => "\\\\"), "\"\"\"")) # as a string is read, but for its backslashes
-    found, run, atoms = Union{String, Vector{Any}}[], "", Any[]
-    for token in if read isa Expr read.args else Any[read] end
-        if !(token isa String)
-            if isempty(atoms) # the segment begins after the last separator before it
-                cut = something(findlast('/', run), 0)
-                cut > 0 && push!(found, run[1:cut])
-                cut < ncodeunits(run) && push!(atoms, run[cut+1:end])
-                run = ""
-            end
-            push!(atoms, token)
-        elseif isempty(atoms)
-            run = token
-        else # and ends at the first separator after it
-            cut = something(findfirst('/', token), ncodeunits(token) + 1)
-            cut > 1 && push!(atoms, token[1:prevind(token, cut)])
-            cut > ncodeunits(token) && continue
-            push!(found, atoms)
-            run, atoms = token[cut:end], Any[]
+    pieces(P::Type{<:PlainPath}, text::String) -> Vector{Union{String, Vector{Any}}}
+
+The literal `text`, written as a `P`, as what is written out between
+interpolations (separators and all) and, for each segment with an interpolation
+in it, the text and expressions that make it up.
+"""
+function pieces(::Type{P}, text::String) where {P}
+    segments = [Any[]]
+    for token in tokens(text)
+        first, rest... = if token isa String map(String, split(token, in(separators(P)))) else [token] end
+        push!(last(segments), first)
+        append!(segments, map(part -> Any[part], rest))
+    end
+    found = Union{String, Vector{Any}}[]
+    for segment in segments
+        after = !isempty(found) && last(found) isa String
+        after && (found[end] *= '/')
+        if !all(part -> part isa String, segment)
+            push!(found, filter(!=(""), segment))
+        elseif after
+            found[end] *= only(segment)
+        else
+            push!(found, only(segment))
         end
     end
-    isempty(atoms) || push!(found, atoms)
-    isempty(run) || push!(found, run)
     found
 end
 
