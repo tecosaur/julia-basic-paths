@@ -1,7 +1,7 @@
 const O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
 
 # Each system's file gives the constants, `StatForm` and directory entry layout read here,
-# and what the systems do differently: `DirStream`, `reopenfd`, `handlepath`, `handlelink`, `handleaccess`, `kernelcopy`,
+# and what the systems do differently: `fstat`, `fstatat`, `DirStream`, `reopenfd`, `handlepath`, `handlelink`, `handleaccess`, `kernelcopy`,
 # `renamenew`, and `handlechmod`, `handlechown` and `handleutime`.
 @static if Sys.islinux()
     include("linux.jl")
@@ -220,8 +220,7 @@ statinterpret(si::StatForm) =
 
 function fdstat(fd)
     statbuf = Ref{StatForm}()
-    err = @ccall gc_safe = true fstat(fd::RawFD, statbuf::Ref{StatForm})::Int32
-    err < 0 && failed("stat", "")
+    fstat(fd, statbuf) < 0 && failed("stat", "")
     statinterpret(statbuf[])
 end
 
@@ -229,8 +228,7 @@ Base.stat(hdl::LocalFileHandle) = fdstat(hdl)
 
 function statat(base::LocalFileBase, name, flags::Integer)
     statbuf = Ref{StatForm}()
-    err = @ccall gc_safe = true fstatat(base::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
-    err < 0 || return statinterpret(statbuf[])
+    fstatat(base, name, statbuf, flags) < 0 || return statinterpret(statbuf[])
     Libc.errno() in (Libc.ENOENT, Libc.ENOTDIR) || failed("stat", name)
     absent()
 end

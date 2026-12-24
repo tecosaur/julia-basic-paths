@@ -42,6 +42,10 @@ const DENT_TYPE_OFFSET = 18
 const DENT_NAME_OFFSET = 24
 const DENT_SKIPS_UNNUMBERED = true # an entry with no inode number is an unused slot, which libc's `readdir` hides too
 
+fstat(fd, form::Ref{StatForm}) = @ccall gc_safe = true fstat(fd::RawFD, form::Ref{StatForm})::Cint
+fstatat(base::LocalFileBase, name, form::Ref{StatForm}, flags::Integer) =
+    @ccall gc_safe = true fstatat(base::RawFD, name::Ptr{UInt8}, form::Ref{StatForm}, flags::Cint)::Cint
+
 const DirStream = RawFD
 
 dirstream(fd::RawFD) = fd

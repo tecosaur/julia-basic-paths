@@ -44,6 +44,10 @@ const DENT_NAME_OFFSET = 21
 const DENT_SKIPS_UNNUMBERED = false
 
 # There is no call to read raw entries, so each is copied from libc's `DIR` as it is read
+fstat(fd, form::Ref{StatForm}) = @ccall gc_safe = true fstat(fd::RawFD, form::Ref{StatForm})::Cint
+fstatat(base::LocalFileBase, name, form::Ref{StatForm}, flags::Integer) =
+    @ccall gc_safe = true fstatat(base::RawFD, name::Ptr{UInt8}, form::Ref{StatForm}, flags::Cint)::Cint
+
 const DirStream = Ptr{Cvoid}
 
 function dirstream(fd::RawFD)

@@ -93,6 +93,30 @@ end
     end
 end
 
+@testset "the real path of a local path on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        top = realpath(d)
+        mkpath(joinpath(top, "a", "b")); write(joinpath(top, "a", "b", "file"), "x")
+        symlink("a", joinpath(top, "link")); symlink("b/file", joinpath(top, "a", "tolink")); symlink("gone", joinpath(top, "dangling")); symlink("loop", joinpath(top, "loop"))
+        for name in ("", "a", "a/b/file", "link", "link/b", "link/b/file", "a/tolink", "link/tolink")
+            path = joinpath(top, name)
+            @test String(realpath(parse(Paths.LocalFilepath, path))) == realpath(path)
+        end
+        at(name) = parse(Paths.LocalFilepath, joinpath(top, name))
+        @test realpath(at("a/b")) == at("a/b") && realpath(p"/") == p"/"
+        @test_throws Paths.MissingPath realpath(at("missing"))
+        @test_throws Paths.MissingPath realpath(at("dangling"))
+        @test_throws Paths.MissingPath realpath(at("a/b/file/under"))
+        @test_throws SystemError realpath(at("loop"))
+        cd(() -> @test(realpath(p"link/b") == at("a/b")), top)
+        hdl = handle(at("a/b/file"))
+        @test isreadable(hdl) && iswritable(hdl) && !isexecutable(hdl)
+        cp(at("a/b/file"), at("copy")); write(at("empty"), ""); cp(at("empty"), at("emptied"))
+        @test read(at("copy"), String) == "x" && read(at("emptied"), String) == ""
+        Sys.islinux() && (cp(p"/proc/cpuinfo", at("cpuinfo")); @test countlines(at("cpuinfo")) == countlines("/proc/cpuinfo"))
+    end
+end
+
 @testset "a directory is not removed through a link put in its place" begin
     mktempdir() do d
         mkdir(joinpath(d, "outside")); write(joinpath(d, "outside", "kept"), "x"); symlink("outside", joinpath(d, "link"))
