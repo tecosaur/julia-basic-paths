@@ -1,0 +1,7 @@
+[deps]
+BufferIO = "ff366017-094f-4144-bd70-a828a0d67152"
+Paths = "af21217b-5a25-4d73-8bb5-bba29f1f4102"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+Paths = {path = "../.."}

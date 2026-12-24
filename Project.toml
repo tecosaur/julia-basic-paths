@@ -3,7 +3,14 @@ uuid = "af21217b-5a25-4d73-8bb5-bba29f1f4102"
 version = "0.1.0"
 authors = ["TEC <git@tecosaur.net>"]
 
+[weakdeps]
+BufferIO = "ff366017-094f-4144-bd70-a828a0d67152"
+
+[extensions]
+BufferIOExt = "BufferIO"
+
 [compat]
+BufferIO = "0.3.4"
 julia = "1.14"
 
 [extras]

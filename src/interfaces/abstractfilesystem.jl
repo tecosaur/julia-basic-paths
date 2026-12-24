@@ -639,6 +639,41 @@ function Base.eachline(path::Path; keep::Bool = false)
     Base.EachLine(io; ondone = () -> close(io), keep)
 end
 
+# With BufferIO.jl
+
+"""
+    reader(f, file::Path)
+    writer(f, file::Path)
+
+Call `f` with a `BufReader` or `BufWriter` of [BufferIO.jl](https://github.com/BioJulia/BufferIO.jl)
+for `file`, and close it after. This needs BufferIO to be loaded.
+
+A `writer` for a path has the file be what is written, as `write` does. For a
+handle it writes over what is there, and keeps the rest.
+
+A handle on the local filesystem that was taken to `read` or `write` is read
+and written by position, and so each reader and writer has its own: any number
+can use the one handle at once. That is not so on Windows, or of other
+filesystems, where they are as the streams that `open` gives.
+
+# Examples
+
+```julia
+using Paths, BufferIO
+
+Paths.reader(p"data.txt") do io
+    count(isempty, line_views(io))
+end
+```
+"""
+function reader end
+
+@doc (@doc reader) function writer end
+
+unloaded(name) = throw(ArgumentError("`Paths.$name` gives a `Buf$(uppercasefirst(name))` of BufferIO.jl, which is not loaded. Load it with `using BufferIO`."))
+reader(::Any...) = unloaded("reader")
+writer(::Any...) = unloaded("writer")
+
 # Path: mapreduce
 
 struct MapReducer{BF, LF, MF, RF, IF}

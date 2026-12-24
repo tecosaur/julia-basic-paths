@@ -36,6 +36,9 @@ function Base.close(hdl::LocalFileHandle)
     nothing
 end
 
+isreading(hdl::LocalFileHandle) = iszero(hdl.flags & (O_PATH | O_WRONLY))
+iswriting(hdl::LocalFileHandle) = !iszero(hdl.flags & (O_WRONLY | O_RDWR))
+
 # Another descriptor for what `fd` has open, at its start. The two share a position
 function dupfd(fd::LocalFileHandle)
     copy = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
