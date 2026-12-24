@@ -53,6 +53,10 @@
     end
 end
 
+@testset "a handle outlives the calls made with it" begin
+    @test readlines(`$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project()) $(joinpath(@__DIR__, "collection.jl"))`) == []
+end
+
 @testset "reading the whole of a file on $(Sys.KERNEL)" begin
     mktempdir() do d
         dir = parse(Paths.LocalFilepath, d)

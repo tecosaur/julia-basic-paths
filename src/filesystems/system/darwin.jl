@@ -67,7 +67,7 @@ closestream(dir::Ptr{Cvoid}) = @ccall closedir(dir::Ptr{Cvoid})::Cint
 const F_GETPATH = 50
 const MAXPATHLEN = 1024
 
-function handlepath(fd::RawFD)
+function handlepath(fd::Descriptor)
     path = Vector{UInt8}(undef, MAXPATHLEN)
     if (@ccall gc_safe = true fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0
         Libc.errno() == Libc.ENOENT || failed("locate", "")
@@ -79,25 +79,25 @@ end
 # There is no way to open again what a descriptor refers to but by its path, where something else may now be.
 # What is opened is so checked to be the same file, and failing that the descriptor itself is read, whose position
 # is shared between all who read it.
-function reopenfd(fd::RawFD, flags::Integer)
-    held = stat(fd)
+function reopenfd(fd::LocalFileHandle, flags::Integer)
+    held = fdstat(fd)
     islink(held) && return (Libc.errno(Libc.ELOOP); RawFD(-1))
     newfd = @ccall gc_safe = true open(handlepath(fd)::Cstring, (flags | O_NOFOLLOW | O_CLOEXEC)::Cint)::RawFD
     if reinterpret(Int32, newfd) >= 0
-        samefile(held, stat(newfd)) && return newfd
+        samefile(held, fdstat(newfd)) && return newfd
         @ccall close(newfd::RawFD)::Cint
     end
     flags == O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
     dupfd(fd)
 end
 
-function handlelink(fd::RawFD)
+function handlelink(fd::LocalFileHandle)
     target = Vector{UInt8}(undef, MAXPATHLEN)
     n = @ccall gc_safe = true freadlink(fd::RawFD, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
     n < 0 && failed("readlink", "")
     String(resize!(target, n))
 end
-handleaccess(fd::RawFD, mode::Integer) = accessat(RawFD(AT_FDCWD), handlepath(fd), mode, 0)
+handleaccess(fd::LocalFileHandle, mode::Integer) = accessat(LocalFilesystem(), handlepath(fd), mode, 0)
 
 const COPYFILE_DATA = 0x00000008
 
@@ -106,9 +106,9 @@ kernelcopy(from::RawFD, to::RawFD, ::Integer) =
 
 const RENAME_EXCL = 0x00000004
 
-renamenew(from::RawFD, path::String, to::RawFD, topath::String) =
+renamenew(from::LocalBase, path::String, to::LocalBase, topath::String) =
     @ccall gc_safe = true renameatx_np(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_EXCL::Cuint)::Cint
 
-handlechmod(fd::RawFD, mode::Integer) = @ccall gc_safe = true fchmod(fd::RawFD, mode::Cuint)::Cint
-handlechown(fd::RawFD, owner::Cuint, group::Cuint) = @ccall gc_safe = true fchown(fd::RawFD, owner::Cuint, group::Cuint)::Cint
-handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) = @ccall gc_safe = true futimens(fd::RawFD, times::Ref{NTuple{4, Clong}})::Cint
+handlechmod(fd::LocalFileHandle, mode::Integer) = @ccall gc_safe = true fchmod(fd::RawFD, mode::Cuint)::Cint
+handlechown(fd::LocalFileHandle, owner::Cuint, group::Cuint) = @ccall gc_safe = true fchown(fd::RawFD, owner::Cuint, group::Cuint)::Cint
+handleutime(fd::LocalFileHandle, times::Ref{NTuple{4, Clong}}) = @ccall gc_safe = true futimens(fd::RawFD, times::Ref{NTuple{4, Clong}})::Cint

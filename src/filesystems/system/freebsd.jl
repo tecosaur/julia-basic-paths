@@ -51,20 +51,20 @@ rewind(fd::RawFD) = @ccall gc_safe = true lseek(fd::RawFD, 0::Int64, 0::Cint)::I
 closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
 # Asked to open a symbolic link itself, FreeBSD answers EMLINK where the others answer ELOOP
-function reopenfd(fd::RawFD, flags::Integer)
+function reopenfd(fd::LocalFileHandle, flags::Integer)
     newfd = @ccall gc_safe = true openat(fd::RawFD, ""::Cstring, (flags | O_EMPTY_PATH | O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, newfd) < 0 && Libc.errno() == Libc.EMLINK && Libc.errno(Libc.ELOOP)
     newfd
 end
-handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
-handlelink(fd::RawFD) = readlinkat(fd, "")
+handleaccess(fd::LocalFileHandle, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
+handlelink(fd::LocalFileHandle) = readlinkat(fd, "")
 
 # `struct kinfo_file`, whose last field is the path
 const F_KINFO = 22
 const KINFO_FILE_SIZE = 1392
 const KINFO_PATH_OFFSET = 368
 
-function handlepath(fd::RawFD)
+function handlepath(fd::Descriptor)
     info = zeros(UInt8, KINFO_FILE_SIZE)
     GC.@preserve info begin
         unsafe_store!(Ptr{Cint}(pointer(info)), KINFO_FILE_SIZE) # `kf_structsize`, which the caller must set
@@ -84,13 +84,13 @@ function kernelcopy(from::RawFD, to::RawFD, size::Integer)
 end
 
 # There is no `renameat2`: the destination is looked for and then renamed onto, between which it can appear
-function renamenew(from::RawFD, path::String, to::RawFD, topath::String)
+function renamenew(from::LocalBase, path::String, to::LocalBase, topath::String)
     iszero(@ccall gc_safe = true faccessat(to::RawFD, topath::Cstring, 0::Cint, AT_SYMLINK_NOFOLLOW::Cint)::Cint) && return (Libc.errno(Libc.EEXIST); Cint(-1))
     @ccall gc_safe = true renameat(from::RawFD, path::Cstring, to::RawFD, topath::Cstring)::Cint
 end
 
-handlechmod(fd::RawFD, mode::Integer) = @ccall gc_safe = true fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
-handlechown(fd::RawFD, owner::Cuint, group::Cuint) =
+handlechmod(fd::LocalFileHandle, mode::Integer) = @ccall gc_safe = true fchmodat(fd::RawFD, ""::Cstring, mode::Cuint, AT_EMPTY_PATH::Cint)::Cint
+handlechown(fd::LocalFileHandle, owner::Cuint, group::Cuint) =
     @ccall gc_safe = true fchownat(fd::RawFD, ""::Cstring, owner::Cuint, group::Cuint, AT_EMPTY_PATH::Cint)::Cint
-handleutime(fd::RawFD, times::Ref{NTuple{4, Clong}}) =
+handleutime(fd::LocalFileHandle, times::Ref{NTuple{4, Clong}}) =
     @ccall gc_safe = true utimensat(fd::RawFD, ""::Cstring, times::Ref{NTuple{4, Clong}}, AT_EMPTY_PATH::Cint)::Cint

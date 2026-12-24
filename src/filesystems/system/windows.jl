@@ -129,18 +129,17 @@ the handle opened. `wname` is a WTF-16 path resolved against the directory
 handle `root` (the Windows analogue of `openat`) or, when `root` is `C_NULL`,
 an absolute `\\??\\`-prefixed path.
 """
-function ntcreate(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32,
+function ntcreate(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}, desired::UInt32,
                   disposition::UInt32, options::UInt32)
     length(wname) <= 32767 || throw(ArgumentError("NT object names are limited to 32767 characters"))
     len = UInt16(2 * length(wname))
     us = Ref(UNICODE_STRING(len, len, pointer(wname)))
-    rootdir = if root isa WindowsRawSocket reinterpret(Ptr{Cvoid}, root) else root end
-    attr = Ref(OBJECT_ATTRIBUTES(sizeof(OBJECT_ATTRIBUTES), rootdir,
+    attr = Ref(OBJECT_ATTRIBUTES(sizeof(OBJECT_ATTRIBUTES), rootpointer(root),
                                  Base.unsafe_convert(Ptr{UNICODE_STRING}, us),
                                  0, C_NULL, C_NULL))
     iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
     result = Ref{WindowsRawSocket}()
-    status = GC.@preserve us wname begin
+    status = GC.@preserve root us wname begin
         status, retries = Cint(0), 0
         while true
             status = @ccall "ntdll".NtCreateFile(
@@ -166,8 +165,12 @@ function ntcreate(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt1
     status, result[]
 end
 
+# The root as it is within what a call is given, where `root` is to be kept from being collected until the call returns
+rootpointer(root::Ptr{Cvoid}) = root
+rootpointer(root::LocalFileHandle) = (checkopen(root); reinterpret(Ptr{Cvoid}, root.fd))
+
 # The handle that `ntcreate` opens, or the error that its failure is
-function ntopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32,
+function ntopen(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}, desired::UInt32,
                 disposition::UInt32, options::UInt32)
     status, fd = ntcreate(root, wname, desired, disposition, options)
     ntsuccess(status) || failed("NtCreateFile", doserror(status))
@@ -186,13 +189,12 @@ function opening(desired::UInt32, follow::Bool)
     end
 end
 
-function openat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32, follow::Bool)
+function openat(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}, desired::UInt32, follow::Bool)
     access, options = opening(desired, follow)
     finalizer(close, LocalFileHandle(ntopen(root, wname, access, FILE_OPEN, options), access, true))
 end
 
 # Resolving from the filesystem walks the full NT path from the root, so is open to path-component races
-const LocalBase = Union{LocalFilesystem, LocalFileHandle}
 
 # The root handle and WTF-16 name that `NtCreateFile` resolves
 target(::LocalFilesystem, path::WindowsPath) = C_NULL, transcode(UInt16, ntpath(String(path)))
@@ -200,7 +202,7 @@ target(::LocalFilesystem, path::WindowsPath) = C_NULL, transcode(UInt16, ntpath(
 function target(hdl::LocalFileHandle, path::WindowsPath)
     checkopen(hdl)
     iszero(first(leadingparents(genericpath(path)))) || return target(LocalFilesystem(), WindowsPath(fullpath(hdl, path)))
-    hdl.fd, transcode(UInt16, if String(path) == pseudoself(WindowsPath) "" else String(path) end)
+    hdl, transcode(UInt16, if String(path) == pseudoself(WindowsPath) "" else String(path) end)
 end
 
 access(read::Bool, write::Bool) = GENERIC_READ * read | GENERIC_WRITE * write
@@ -228,11 +230,9 @@ function Base.close(hdl::LocalFileHandle)
     iszero(err) && failed("CloseHandle")
 end
 
-finalpath(hdl::LocalFileHandle) = (checkopen(hdl); finalpath(hdl.fd))
-
-function finalpath(fd::WindowsRawSocket)
+function finalpath(hdl::LocalFileHandle)
     buf = Vector{UInt16}(undef, 8192) # caps the length of the path; grow it should long paths need supporting
-    n = @ccall "kernel32".GetFinalPathNameByHandleW(fd::WindowsRawSocket,
+    n = @ccall "kernel32".GetFinalPathNameByHandleW(hdl::WindowsRawSocket,
                                                      buf::Ptr{UInt16}, length(buf)::UInt32,
                                                      UInt32(0)::UInt32)::UInt32 # 0 = VOLUME_NAME_DOS
     iszero(n) && failed("GetFinalPathNameByHandleW")
@@ -277,9 +277,8 @@ filetime(lo::UInt32, hi::UInt32) =
     (Int64(UInt64(hi) << 32 | UInt64(lo)) - FILETIME_EPOCH_OFFSET) / 1e7
 
 function fileinformation(hdl::LocalFileHandle)
-    checkopen(hdl)
     info = Ref{BY_HANDLE_FILE_INFORMATION}()
-    ok = @ccall "kernel32".GetFileInformationByHandle(hdl.fd::WindowsRawSocket,
+    ok = @ccall "kernel32".GetFileInformationByHandle(hdl::WindowsRawSocket,
                                                       info::Ptr{BY_HANDLE_FILE_INFORMATION})::Cint
     iszero(ok) && failed("GetFileInformationByHandle")
     info[]
@@ -319,10 +318,10 @@ Base.islink(hdl::LocalFileHandle) = !iszero(fileinformation(hdl)[1] & FILE_ATTRI
 # Opening IO streams
 
 # A duplicate refers to the same file object as its source, and so shares its file position, like a posix `dup`
-function duphandle(fd::WindowsRawSocket)
+function duphandle(hdl::LocalFileHandle)
     proc = @ccall "kernel32".GetCurrentProcess()::Ptr{Cvoid}
     dup = Ref{WindowsRawSocket}()
-    ok = @ccall "kernel32".DuplicateHandle(proc::Ptr{Cvoid}, fd::WindowsRawSocket,
+    ok = @ccall "kernel32".DuplicateHandle(proc::Ptr{Cvoid}, hdl::WindowsRawSocket,
                                           proc::Ptr{Cvoid}, dup::Ptr{WindowsRawSocket},
                                           0::UInt32, 0::Cint, 0x2::UInt32)::Cint # DUPLICATE_SAME_ACCESS
     iszero(ok) && failed("DuplicateHandle")
@@ -356,7 +355,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     opts = openoptions(; kwargs...)
     access = desiredaccess(opts)
     io = if hdl.flags == access && createdisposition(opts) == FILE_OPEN
-        crtio(duphandle(hdl.fd), opts.append)
+        crtio(duphandle(hdl), opts.append)
     else
         crtio(reopen(hdl, access).fd, opts.append)
     end
@@ -364,7 +363,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     io
 end
 
-function openio(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}; lock::Bool = true, exclusive::Bool = false, kwargs...)
+function openio(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}; lock::Bool = true, exclusive::Bool = false, kwargs...)
     opts = openoptions(; kwargs...)
     io = crtio(ntopen(root, wname, desiredaccess(opts), if exclusive FILE_CREATE else createdisposition(opts) end,
                       FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT),
@@ -407,8 +406,9 @@ mutable struct DirReader
     restart::Bool
 end
 
+# It is `dir` that is finalized, as the entries hold it when they have outlived the reader
 DirReader(fd::WindowsRawSocket) =
-    finalizer(close, DirReader(LocalFileHandle(fd, DIRECTORY_ACCESS, true), Vector{UInt8}(undef, DIRENT_BUFFER_BYTES), 0, 0, true))
+    DirReader(finalizer(close, LocalFileHandle(fd, DIRECTORY_ACCESS, true)), Vector{UInt8}(undef, DIRENT_BUFFER_BYTES), 0, 0, true)
 
 Base.isopen(reader::DirReader) = isopen(reader.dir)
 Base.IteratorSize(::Type{DirReader}) = Base.SizeUnknown()
@@ -441,7 +441,7 @@ function Base.iterate(reader::DirReader, ::Nothing)
             iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
             restart = UInt8(reader.restart)
             status = @ccall "ntdll".NtQueryDirectoryFile(
-                reader.dir.fd::WindowsRawSocket,
+                reader.dir::WindowsRawSocket,
                 C_NULL::Ptr{Cvoid},            # Event
                 C_NULL::Ptr{Cvoid},            # ApcRoutine
                 C_NULL::Ptr{Cvoid},            # ApcContext
@@ -481,7 +481,7 @@ function kind(attrs::UInt32)
 end
 
 # The `stat` of what `wname` leads to from `root`, through a final link if `follow`, or of nothing where it leads nowhere
-function statat(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, follow::Bool)
+function statat(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}, follow::Bool)
     access, options = opening(0x00000000, follow)
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     if !ntsuccess(status)
@@ -507,7 +507,7 @@ Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., f
 # has to be probed through its resolved name, as `NtCreateFile` rejects an empty relative name for file objects
 # (verified), so for handles the answer is name-based and advisory.
 
-function canopen(root::Union{Ptr{Cvoid}, WindowsRawSocket}, wname::Vector{UInt16}, desired::UInt32)
+function canopen(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}, desired::UInt32)
     access, options = opening(desired, true)
     status, fd = ntcreate(root, wname, access, FILE_OPEN, options)
     ntsuccess(status) && close(LocalFileHandle(fd, access, true))
@@ -541,7 +541,7 @@ function opened(f::F, base::LocalBase, path::WindowsPath, desired::UInt32, dispo
     end
 end
 
-function setinformation(fd::WindowsRawSocket, class::Integer, info::Vector{UInt8})
+function setinformation(fd::Descriptor, class::Integer, info::Vector{UInt8})
     iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
     status = @ccall "ntdll".NtSetInformationFile(fd::WindowsRawSocket, iosb::Ptr{IO_STATUS_BLOCK}, info::Ptr{UInt8},
                                                 length(info)::UInt32, class::Cint)::Cint
@@ -568,7 +568,7 @@ function destination(tobase::LocalBase, topath::WindowsPath, replace::Bool)
     info = zeros(UInt8, 20 + 2 * length(wname))
     info[1] = replace
     GC.@preserve info wname begin
-        unsafe_store!(Ptr{UInt}(pointer(info, 9)), if root isa WindowsRawSocket reinterpret(UInt, root) else UInt(root) end)
+        unsafe_store!(Ptr{UInt}(pointer(info, 9)), UInt(rootpointer(root)))
         unsafe_store!(Ptr{UInt32}(pointer(info, 17)), 2 * length(wname))
         unsafe_copyto!(Ptr{UInt16}(pointer(info, 21)), pointer(wname), length(wname))
     end
@@ -576,19 +576,19 @@ function destination(tobase::LocalBase, topath::WindowsPath, replace::Bool)
 end
 
 Base.rename(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath; replace::Bool = true) =
-    opened(fd -> setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace)), base, path, DELETE)
+    opened(fd -> GC.@preserve tobase setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace)), base, path, DELETE)
 
 # Metadata
 
 # `FILE_BASIC_INFORMATION`: four times and the attributes, of which a zero leaves what is there
-function setbasic(fd::WindowsRawSocket, atime::Real, mtime::Real, attributes::Integer)
+function setbasic(fd::Descriptor, atime::Real, mtime::Real, attributes::Integer)
     stamp(time) = if iszero(time) Int64(0) else round(Int64, time * 1e7) + FILETIME_EPOCH_OFFSET end
     setinformation(fd, FILE_BASIC_INFORMATION, collect(reinterpret(UInt8, Int64[0, stamp(atime), stamp(mtime), 0, attributes])))
 end
 
 # All there is of a mode is whether the file may be written to
-function setwritable(fd::WindowsRawSocket, mode::Integer)
-    current = fileinformation(LocalFileHandle(fd, UInt32(0), true))[1]
+function setwritable(fd::LocalFileHandle, mode::Integer)
+    current = fileinformation(fd)[1]
     wanted = if iszero(mode & 0o200) current | FILE_ATTRIBUTE_READONLY else current & ~FILE_ATTRIBUTE_READONLY end
     setbasic(fd, 0, 0, if iszero(wanted) FILE_ATTRIBUTE_NORMAL else wanted end)
 end
@@ -596,7 +596,7 @@ end
 function reopened(f::F, hdl::LocalFileHandle, desired::UInt32) where {F}
     other = reopen(hdl, desired)
     try
-        f(other.fd)
+        f(other)
     finally
         other === hdl || close(other)
     end
@@ -604,7 +604,7 @@ end
 
 const ATTRIBUTE_ACCESS = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
 
-Base.chmod(base::LocalBase, path::WindowsPath, mode::Integer) = opened(fd -> setwritable(fd, mode), base, path, ATTRIBUTE_ACCESS)
+Base.chmod(base::LocalBase, path::WindowsPath, mode::Integer) = opened(fd -> setwritable(LocalFileHandle(fd, ATTRIBUTE_ACCESS, true), mode), base, path, ATTRIBUTE_ACCESS)
 Base.chmod(hdl::LocalFileHandle, mode::Integer) = reopened(fd -> setwritable(fd, mode), hdl, ATTRIBUTE_ACCESS)
 utime(base::LocalBase, path::WindowsPath, atime::Real, mtime::Real) = opened(fd -> setbasic(fd, atime, mtime, 0), base, path, ATTRIBUTE_ACCESS)
 utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = reopened(fd -> setbasic(fd, atime, mtime, 0), hdl, ATTRIBUTE_ACCESS)
@@ -620,7 +620,7 @@ fullpath(::LocalFilesystem, path::WindowsPath) = String(path)
 fullpath(hdl::LocalFileHandle, path::WindowsPath) = string(finalpath(hdl), '\\', String(path))
 
 # `REPARSE_DATA_BUFFER`, in which a symbolic link has flags before its names and a junction has not
-function reparsetarget(fd::WindowsRawSocket)
+function reparsetarget(fd::Descriptor)
     data, returned = zeros(UInt8, 16384), Ref{UInt32}(0)
     ok = @ccall "kernel32".DeviceIoControl(fd::WindowsRawSocket, FSCTL_GET_REPARSE_POINT::UInt32, C_NULL::Ptr{Cvoid}, 0::UInt32,
                                            data::Ptr{UInt8}, length(data)::UInt32, returned::Ptr{UInt32}, C_NULL::Ptr{Cvoid})::Cint
@@ -632,7 +632,7 @@ function reparsetarget(fd::WindowsRawSocket)
 end
 
 linktext(base::LocalBase, path::WindowsPath) = String(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
-linktext(hdl::LocalFileHandle) = (checkopen(hdl); String(reparsetarget(hdl.fd)))
+linktext(hdl::LocalFileHandle) = String(reparsetarget(hdl))
 
 # Windows itself drops a name with the `..` after it, as a path does
 Base.realpath(base::LocalBase, text::AbstractString) = realpath(directory(base, WindowsPath(text)))
@@ -648,7 +648,7 @@ function Base.symlink(base::LocalBase, path::WindowsPath, text::String)
 end
 
 Base.hardlink(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath) =
-    opened(fd -> setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
+    opened(fd -> GC.@preserve tobase setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
 
 function copyfile(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath)
     ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 0::Cint)::Cint

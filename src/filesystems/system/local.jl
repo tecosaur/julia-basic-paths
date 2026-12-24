@@ -76,6 +76,14 @@ const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 checkopen(hdl::LocalFileHandle) =
     isopen(hdl) || throw(ArgumentError("The file handle has been closed. Take a new one with `handle`."))
 
+# What a path is resolved from, and what a call can be given for a descriptor
+const LocalBase = Union{LocalFilesystem, LocalFileHandle}
+const Descriptor = Union{Base.OS_HANDLE, LocalFileHandle}
+
+# A call is given the handle itself, which so cannot be collected, and its descriptor closed, before the call returns
+Base.cconvert(::Type{Base.OS_HANDLE}, hdl::LocalFileHandle) = (checkopen(hdl); hdl)
+Base.unsafe_convert(::Type{Base.OS_HANDLE}, hdl::LocalFileHandle) = hdl.fd
+
 # How the system can resolve `path` with `root` as its root, to a handle, a `stat` or an open file, if it can
 openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
