@@ -280,3 +280,11 @@ for base in (LocalFilepath, PlatformPath), count in 1:4
 end
 precompile(component, (Type{PlatformPath}, String, String))
 precompile(leading, (LocalFilepath, String))
+
+# As is what a script is likely to do with a local path
+precompile(parse, (Type{LocalFilepath}, String))
+for f in (read, open, stat, isfile, isdir, ispath, filesize, readdir, readlines, mkpath, rm, parent, string)
+    precompile(f, (LocalFilepath,))
+end
+precompile(read, (LocalFilepath, Type{String}))
+precompile(write, (LocalFilepath, String))
