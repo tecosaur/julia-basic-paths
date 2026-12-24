@@ -21,12 +21,12 @@ function tally!(base, operation::Symbol)
     calls[key] = get(calls, key, 0) + 1
 end
 
-function forward(f::Fn, base::LayerBase{<:CountingFilesystem}, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N}
+function genericop(f::Fn, base::LayerBase{<:CountingFilesystem}, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N}
     tally!(base, nameof(f))
     f(inner(base), path, arguments...; kwargs...)
 end
 
-function forward(f::Fn, hdl::LayerHandle{<:CountingFilesystem}, settings::Vararg{Real, N}; kwargs...) where {Fn, N}
+function genericop(f::Fn, hdl::LayerHandle{<:CountingFilesystem}, settings::Vararg{Real, N}; kwargs...) where {Fn, N}
     tally!(hdl, nameof(f))
     f(inner(hdl), settings...; kwargs...)
 end

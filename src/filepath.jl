@@ -412,8 +412,8 @@ abstract type PathBacked{F, H} <: AbstractFileHandle{F, H} end
 
 filesystem(hdl::PathBacked) = filesystem(pathof(hdl))
 
-forward(f::Fn, hdl::PathBacked, path::PlainPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} = withbase(f, joinpath(pathof(hdl), path), arguments...; kwargs...)
-forward(f::Fn, hdl::PathBacked, settings::Vararg{Real, N}; kwargs...) where {Fn, N} = withbase(f, pathof(hdl), settings...; kwargs...)
+genericop(f::Fn, hdl::PathBacked, path::PlainPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} = withbase(f, joinpath(pathof(hdl), path), arguments...; kwargs...)
+genericop(f::Fn, hdl::PathBacked, settings::Vararg{Real, N}; kwargs...) where {Fn, N} = withbase(f, pathof(hdl), settings...; kwargs...)
 Base.stat(hdl::PathBacked) = present(pathof(hdl))
 removetree(hdl::PathBacked, path::PlainPath) = withbase(removetree, joinpath(pathof(hdl), path))
 

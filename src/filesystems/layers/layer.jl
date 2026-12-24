@@ -14,7 +14,7 @@ to the filesystem within.
 The methods are for a `LayerBase{<:MyLayer}`, which is the layer or a handle of
 it. Handles come back as the layer's own (`LayerHandle`), and entries as reached
 through one, so that nothing reached through a layer escapes it. A layer that
-does the same with many operations can define [`forward`](@ref) for them all.
+does the same with many operations can define [`genericop`](@ref) for them all.
 
 What is made of other operations is made of the layer's own, and not passed on:
 a layer with its own `rm` has that called for all that `removetree` removes.
@@ -54,11 +54,11 @@ listed(layer::PassthroughFilesystem, (dir, items)::Pair) = LayerHandle(layer, di
 
 # Whatever a layer has no method for goes to the filesystem within, and what comes back as a handle comes back as the layer's
 
-forward(f::Fn, base::LayerBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} = f(inner(base), path, arguments...; kwargs...)
-forward(f::Fn, hdl::LayerHandle, settings::Vararg{Real, N}; kwargs...) where {Fn, N} = f(hdl.handle, settings...; kwargs...)
+genericop(f::Fn, base::LayerBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} = f(inner(base), path, arguments...; kwargs...)
+genericop(f::Fn, hdl::LayerHandle, settings::Vararg{Real, N}; kwargs...) where {Fn, N} = f(hdl.handle, settings...; kwargs...)
 
-handle(base::LayerBase, path::AbstractPath; kwargs...) = outer(filesystem(base), forward(handle, base, path; kwargs...))
-children(base::LayerBase, path::AbstractPath) = listed(filesystem(base), forward(children, base, path))
+handle(base::LayerBase, path::AbstractPath; kwargs...) = outer(filesystem(base), genericop(handle, base, path; kwargs...))
+children(base::LayerBase, path::AbstractPath) = listed(filesystem(base), genericop(children, base, path))
 
 function transfer(f::Fn, base::LayerBase, path::AbstractPath, tobase::LayerBase, topath::AbstractPath; kwargs...) where {Fn}
     filesystem(base) === filesystem(tobase) || failed(String(nameof(f)), path, Libc.EXDEV)

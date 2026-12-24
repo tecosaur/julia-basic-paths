@@ -453,20 +453,20 @@ function utime end
 
 for f in (:handle, :children, :linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable),
           :(Base.mkdir), :(Base.touch), :(Base.rm))
-    @eval $f(base::FilesystemBase, path::AbstractPath; kwargs...) = forward($f, base, path; kwargs...)
+    @eval $f(base::FilesystemBase, path::AbstractPath; kwargs...) = genericop($f, base, path; kwargs...)
 end
 
 for f in (:linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
-    @eval $f(hdl::AbstractFileHandle; kwargs...) = forward($f, hdl; kwargs...)
+    @eval $f(hdl::AbstractFileHandle; kwargs...) = genericop($f, hdl; kwargs...)
 end
 
-Base.symlink(base::FilesystemBase, path::AbstractPath, text::String) = forward(symlink, base, path, text)
-Base.chmod(base::FilesystemBase, path::AbstractPath, mode::Integer) = forward(chmod, base, path, mode)
-Base.chmod(hdl::AbstractFileHandle, mode::Integer) = forward(chmod, hdl, mode)
-Base.chown(base::FilesystemBase, path::AbstractPath, owner::Integer, group::Integer) = forward(chown, base, path, owner, group)
-Base.chown(hdl::AbstractFileHandle, owner::Integer, group::Integer) = forward(chown, hdl, owner, group)
-utime(base::FilesystemBase, path::AbstractPath, atime::Real, mtime::Real) = forward(utime, base, path, atime, mtime)
-utime(hdl::AbstractFileHandle, atime::Real, mtime::Real) = forward(utime, hdl, atime, mtime)
+Base.symlink(base::FilesystemBase, path::AbstractPath, text::String) = genericop(symlink, base, path, text)
+Base.chmod(base::FilesystemBase, path::AbstractPath, mode::Integer) = genericop(chmod, base, path, mode)
+Base.chmod(hdl::AbstractFileHandle, mode::Integer) = genericop(chmod, hdl, mode)
+Base.chown(base::FilesystemBase, path::AbstractPath, owner::Integer, group::Integer) = genericop(chown, base, path, owner, group)
+Base.chown(hdl::AbstractFileHandle, owner::Integer, group::Integer) = genericop(chown, hdl, owner, group)
+utime(base::FilesystemBase, path::AbstractPath, atime::Real, mtime::Real) = genericop(utime, base, path, atime, mtime)
+utime(hdl::AbstractFileHandle, atime::Real, mtime::Real) = genericop(utime, hdl, atime, mtime)
 
 Base.rename(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath; kwargs...) =
     transfer(Base.rename, base, path, tobase, topath; kwargs...)
@@ -474,11 +474,12 @@ Base.hardlink(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, 
     transfer(hardlink, base, path, tobase, topath)
 
 """
-    forward(f, base, path, arguments...; kwargs...)
-    forward(f, handle, settings...; kwargs...)
+    genericop(f, base, path, arguments...; kwargs...)
+    genericop(f, handle, settings...; kwargs...)
 
 Do the operation `f` of the interface on a `path` from `base`, or on what a
-`handle` is of, where there is no method of `f` for that kind of base.
+`handle` is of, in the way that every operation without a method of its own is
+done for that kind of base.
 
 It is the one method to define for a kind of base that does the same with every
 operation, whatever that is: a [`PassthroughFilesystem`](@ref) asks the
@@ -486,8 +487,8 @@ filesystem within, and a [`PathBacked`](@ref) handle its filesystem by path.
 For any other, `f` is done by way of `stat` if it can be, and is otherwise an
 [`UnsupportedOperation`](@ref).
 """
-forward(f::Fn, base::FilesystemBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = fallback(f, base, path)
-forward(f::Fn, hdl::AbstractFileHandle, settings::Real...; kwargs...) where {Fn} = fallback(f, hdl)
+genericop(f::Fn, base::FilesystemBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = fallback(f, base, path)
+genericop(f::Fn, hdl::AbstractFileHandle, settings::Real...; kwargs...) where {Fn} = fallback(f, hdl)
 
 fallback(f::Fn, base::FilesystemBase, path...) where {Fn} = unsupported(f, base, something(path..., ""))
 fallback(::typeof(linktext), base::FilesystemBase, path...) = unsupported("readlink", base, something(path..., ""))
@@ -496,7 +497,7 @@ fallback(::typeof(isreadable), base::FilesystemBase, path...) = !iszero(uperm(st
 fallback(::typeof(iswritable), base::FilesystemBase, path...) = !iszero(uperm(stat(base, path...)) & 0x02)
 fallback(::typeof(isexecutable), base::FilesystemBase, path...) = !iszero(uperm(stat(base, path...)) & 0x01)
 
-# As `forward`, for an operation from one path to another. Between two filesystems it is `EXDEV`, whatever they support
+# As `genericop`, for an operation from one path to another. Between two filesystems it is `EXDEV`, whatever they support
 function transfer(f::Fn, base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath; kwargs...) where {Fn}
     filesystem(base) === filesystem(tobase) || failed(String(nameof(f)), path, Libc.EXDEV)
     fallback(f, base, path)

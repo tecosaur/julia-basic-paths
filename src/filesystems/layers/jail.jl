@@ -162,11 +162,11 @@ end
 
 # Writing
 
-forward(f::Fn, base::JailBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} =
+genericop(f::Fn, base::JailBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} =
     placed((dir, name) -> f(dir, name, arguments...; kwargs...), base, path; follow = f === touch)
 
 # Only `chmod`, `chown` and `utime` are given numbers, and they act on what the path leads to
-forward(f::Fn, base::JailBase, path::AbstractPath, setting::Real, settings::Vararg{Real, N}) where {Fn, N} =
+genericop(f::Fn, base::JailBase, path::AbstractPath, setting::Real, settings::Vararg{Real, N}) where {Fn, N} =
     resolved(hdl -> f(hdl, setting, settings...), base, path)
 
 removetree(base::JailBase, path::AbstractPath) = placed(removetree, base, path)

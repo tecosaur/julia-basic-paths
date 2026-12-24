@@ -14,10 +14,10 @@ Base.isreadonly(::ReadOnlyFilesystem) = true
 const ReadOnlyBase = LayerBase{<:ReadOnlyFilesystem}
 
 # What is not known to leave things as they are is refused
-forward(f::Union{typeof(stat), typeof(lstat), typeof(linktext), typeof(children), typeof(isreadable), typeof(iswritable), typeof(isexecutable)},
+genericop(f::Union{typeof(stat), typeof(lstat), typeof(linktext), typeof(children), typeof(isreadable), typeof(iswritable), typeof(isexecutable)},
         base::ReadOnlyBase, path::AbstractPath) = f(inner(base), path)
-forward(f::Fn, base::ReadOnlyBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = unsupported(f, base, path)
-forward(f::Fn, hdl::LayerHandle{<:ReadOnlyFilesystem}, ::Real, ::Real...) where {Fn} = unsupported(f, hdl, "") # what is given a number sets it
+genericop(f::Fn, base::ReadOnlyBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = unsupported(f, base, path)
+genericop(f::Fn, hdl::LayerHandle{<:ReadOnlyFilesystem}, ::Real, ::Real...) where {Fn} = unsupported(f, hdl, "") # what is given a number sets it
 transfer(f::Fn, base::ReadOnlyBase, path::AbstractPath, ::LayerBase, ::AbstractPath; kwargs...) where {Fn} = unsupported(f, base, path)
 Base.hardlink(hdl::LayerHandle{<:ReadOnlyFilesystem}, ::LayerBase, ::AbstractPath) = unsupported("hardlink", hdl, "")
 

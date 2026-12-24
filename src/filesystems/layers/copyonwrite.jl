@@ -137,7 +137,7 @@ end
 
 # Metadata
 
-function forward(f::Fn, fs::CopyOnWriteFilesystem, path::PlainPath, setting::Real, settings::Vararg{Real, N}) where {Fn, N}
+function genericop(f::Fn, fs::CopyOnWriteFilesystem, path::PlainPath, setting::Real, settings::Vararg{Real, N}) where {Fn, N}
     reached = locate(fs, path)
     copyup(fs, reached)
     f(fs.delta, reached.path, setting, settings...)
