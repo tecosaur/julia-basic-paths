@@ -95,4 +95,5 @@ Return `true` if `path` is absolute, `false` otherwise.
 """
 isabsolute(path::AbstractPath) = !isnothing(root(path))
 
-handle(::AbstractPath{<:Any, Unbound}) = Unbound()
+handle(path::AbstractPath{<:Any, Unbound}; options...) =
+    throw(ArgumentError("Cannot take a handle of $(repr(path)), which is a path of no filesystem. Say which it is in with `handle(fs, path)`."))

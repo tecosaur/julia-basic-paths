@@ -616,6 +616,8 @@ end
     @test convert(PosixPath, M("/a/b")) === P("/a/b")
     @test String(joinpath(M("/a"), convert(PosixPath, Paths.MemoryFilepath(other, "b")))) == "/a/b"
     @test supertype(PosixPath) == supertype(WindowsPath) == Paths.PlainPath{Paths.Unbound}
+    @test_throws "no filesystem" handle(P("/a"))
+    @test_throws "no filesystem" handle(identity, P("/a"))
     @test_throws Paths.InvalidSegment M("/a\0")
 end
 
