@@ -53,6 +53,31 @@
     end
 end
 
+@testset "writing the whole of a file on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, d)
+        file, big = joinpath(dir, P("file")), rand(UInt8, 300_000)
+        for (data, bytes) in ("text" => b"text", SubString("a text", 3) => b"text", "" => b"", big => big, [1.5 2.5; 3.5 4.5] => reinterpret(UInt8, [1.5, 3.5, 2.5, 4.5]),
+                              Memory{UInt16}([1, 2]) => reinterpret(UInt8, UInt16[1, 2]), view(big, 1:2:99) => big[1:2:99], 0x0102 => reinterpret(UInt8, [0x0102]))
+            @test write(file, data) == length(bytes) && read(file) == bytes
+        end
+        entry = only(Paths.children(dir))
+        @test write(entry, "by its entry") == 12 && read(file, String) == "by its entry" && write(handle(file), "by") == 2 && read(file, String) == "by"
+        @test_throws Paths.MissingPath write(joinpath(dir, P("no/file")), "x")
+        @test_throws SystemError write(dir, "x")
+        Sys.islinux() && @test_throws SystemError write(p"/dev/full", "x")
+        cp(p"/dev/null", joinpath(dir, P("empty")))
+        @test filesize(joinpath(dir, P("empty"))) == 0
+        # Directories are made through links, but not where a link or a file is in the way
+        mkdir(joinpath(d, "real")); symlink("real", joinpath(d, "link")); symlink("nowhere", joinpath(d, "dangling"))
+        @test isdir(mkpath(joinpath(dir, P("link/a/b")))) && isdir(joinpath(d, "real", "a", "b"))
+        @test_throws Paths.ExistingPath mkpath(joinpath(dir, P("dangling/a")))
+        @test_throws Paths.ExistingPath mkpath(joinpath(dir, P("dangling")))
+        @test_throws Exception mkpath(joinpath(dir, P("file/a")))
+        cd(() -> @test(isdir(mkpath(p"here/and/there")) && isdir(mkpath(p"."))), d)
+    end
+end
+
 @testset "a directory is not removed through a link put in its place" begin
     mktempdir() do d
         mkdir(joinpath(d, "outside")); write(joinpath(d, "outside", "kept"), "x"); symlink("outside", joinpath(d, "link"))

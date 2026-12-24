@@ -121,6 +121,7 @@ Base.open(base::LocalBase, path::PosixPath; kwargs...) = openio(base, path, Stri
 # Reading and writing, during which other threads can collect garbage, as they cannot while an `IOStream` does either
 
 const MAX_TRANSFER = 0x7ffff000 # as much as Linux reads or writes at once, where macOS refuses more
+const COPY_BUFFER_BYTES = 65536
 const UNSIZED_BYTES = 4096 # to begin with for what does not tell its size
 
 # How many bytes `f(position)` read or wrote, and the position after them. What has no positions has `nothing` for one
@@ -170,18 +171,47 @@ function readrest(fd::Descriptor, position::Union{Int, Nothing}, held::AbstractV
     resize!(bytes, filled)
 end
 
+# Write all `count` bytes, and give the position after them
+function writeall(fd::Descriptor, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
+    put = 0
+    while put < count
+        n, position = writesome(fd, from + put, count - put, position)
+        put += n
+    end
+    position
+end
+
+# `f(fd)`, with `fd` closed after. A system may tell only then that what was written has not been kept
+function closing(f::F, fd::RawFD) where {F}
+    done = try
+        f(fd)
+    catch
+        @ccall close(fd::RawFD)::Cint
+        rethrow()
+    end
+    checked("close", "", @ccall close(fd::RawFD)::Cint)
+    done
+end
+
 contents(io::IOStream) = readrest(fd(io), 0)
 Base.read(hdl::LocalFileHandle) = if isreading(hdl) readrest(hdl, 0) else open(contents, hdl) end
 
 function Base.read(path::Path{LocalFileHandle})
     withbase(path) do base, at
-        fd = openfd(base, at, O_RDONLY)
-        try
-            readrest(fd, 0)
-        finally
-            @ccall close(fd::RawFD)::Cint
+        closing(fd -> readrest(fd, 0), openfd(base, at, O_RDONLY))
+    end
+end
+
+const PlainNumber = Union{Base.BitInteger, Base.IEEEFloat}
+const PlainData = Union{String, SubString{String}, Array{<:PlainNumber}, Memory{<:PlainNumber}}
+
+function Base.write(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}, data::PlainData)
+    withbase(path) do base, at
+        closing(openfd(base, at, O_WRONLY | O_CREAT | O_TRUNC, 0o666)) do fd
+            GC.@preserve data writeall(fd, Ptr{UInt8}(pointer(data)), sizeof(data), nothing)
         end
     end
+    sizeof(data)
 end
 
 # Stat
@@ -320,13 +350,27 @@ checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name
 
 Base.cd(dir::LocalFileHandle) = checked("cd", "", @ccall fchdir(dir::RawFD)::Cint)
 
-Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) =
-    checked("mkdir", path, @ccall gc_safe = true mkdirat(base::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint)
+mkdirat(base::LocalBase, path::PosixPath, mode::Integer) = @ccall gc_safe = true mkdirat(base::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint
+
+Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) = checked("mkdir", path, mkdirat(base, path, mode))
+
+Base.mkpath(base::LocalBase, path::PosixPath; mode::Integer = 0o777) = isdir(stat(base, path)) || mkmissing(base, path, mode)
+
+# Only when a directory cannot be made for want of the one above is that looked to
+function mkmissing(base::LocalBase, path::PosixPath, mode::Integer)
+    made, above = mkdirat(base, path, mode), parent(path)
+    if made < 0 && Libc.errno() == Libc.ENOENT && !isnothing(above)
+        mkmissing(base, above, mode)
+        made = mkdirat(base, path, mode)
+    end
+    err = Libc.errno()
+    made == 0 || err == Libc.EEXIST && isdir(stat(base, path)) || failed("mkpath", path, err)
+end
 
 function Base.touch(base::LocalBase, path::PosixPath)
     iszero(@ccall gc_safe = true utimensat(base::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
     Libc.errno() == Libc.ENOENT || failed("touch", path)
-    close(openio(base, path; write = true, create = true, truncate = false))
+    closing(Returns(nothing), openfd(base, path, O_WRONLY | O_CREAT, 0o666))
 end
 
 Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
@@ -373,13 +417,23 @@ Base.chown(hdl::LocalFileHandle, owner::Integer, group::Integer) = checked("chow
 utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = checked("utime", "", handleutime(hdl, timespecs(atime, mtime)))
 
 function copyfile(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath)
-    open(base, path) do from
-        st = fdstat(fd(from))
-        open(tobase, topath; write = true, create = true, exclusive = true, mode = filemode(st)) do to
-            kernelcopy(fd(from), fd(to), st.size) || write(to, from) # by hand, what the kernel will not copy for these files
+    closing(openfd(base, path, O_RDONLY)) do from
+        st = fdstat(from)
+        closing(openfd(tobase, topath, O_WRONLY | O_CREAT | O_EXCL, filemode(st) & 0o7777)) do to
+            kernelcopy(from, to, st.size) || copyrest(from, to)
         end
     end
     nothing
+end
+
+# Copy by hand what the kernel will not for these files
+function copyrest(from::RawFD, to::RawFD)
+    buf = Memory{UInt8}(undef, COPY_BUFFER_BYTES)
+    GC.@preserve buf while true
+        count = first(readsome(from, pointer(buf), length(buf), nothing))
+        iszero(count) && return
+        writeall(to, pointer(buf), count, nothing)
+    end
 end
 
 # Links
