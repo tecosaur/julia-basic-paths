@@ -53,6 +53,17 @@
     end
 end
 
+@testset "a directory is not removed through a link put in its place" begin
+    mktempdir() do d
+        mkdir(joinpath(d, "outside")); write(joinpath(d, "outside", "kept"), "x"); symlink("outside", joinpath(d, "link"))
+        # as it is where the listing told of a directory, which has since become a link
+        @test_throws Paths.MissingPath Paths.removeat(Paths.LocalFilesystem(), parse(Paths.LocalFilepath, joinpath(d, "link")).path, true, Paths.S_IFDIR)
+        @test readdir(joinpath(d, "outside")) == ["kept"]
+        rm(parse(Paths.LocalFilepath, joinpath(d, "link")); recursive = true)
+        @test readdir(d) == ["outside"] && readdir(joinpath(d, "outside")) == ["kept"]
+    end
+end
+
 @testset "a handle outlives the calls made with it" begin
     @test readlines(`$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project()) $(joinpath(@__DIR__, "collection.jl"))`) == []
 end

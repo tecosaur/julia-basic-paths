@@ -538,7 +538,7 @@ directory. A symbolic link is itself removed, and not followed.
 """
 function removetree(base::FilesystemBase, path::P) where {P <: AbstractPath}
     if isdir(lstat(base, path))
-        dir = handle(base, path)
+        dir = handle(base, path; follow = false)
         try
             foreach(name -> removetree(dir, P(name)), entrynames(children(dir)))
         finally

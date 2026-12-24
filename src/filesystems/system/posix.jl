@@ -267,8 +267,8 @@ function release(dir::LocalFileHandle, stream::DirStream)
     closestream(stream) < 0 && failed("close", "")
 end
 
-function opendir(from::LocalBase, name)
-    fd = @ccall gc_safe = true openat(from::RawFD, name::Ptr{UInt8}, DIRECTORY_FLAGS::Cint; 0::Cint)::RawFD
+function opendir(from::LocalBase, name, flags::Integer = 0)
+    fd = @ccall gc_safe = true openat(from::RawFD, name::Ptr{UInt8}, (DIRECTORY_FLAGS | flags)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || failed("list", name)
     nothing
@@ -332,14 +332,17 @@ end
 Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
 removetree(base::LocalBase, path::PosixPath) = removeat(base, path, true)
 
-function removeat(dir::LocalBase, name, recursive::Bool)
-    iszero(@ccall gc_safe = true unlinkat(dir::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
-    Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
+# With the `kind` that a listing told, as the type bits of a mode, or zero where that is not known
+function removeat(dir::LocalBase, name, recursive::Bool, kind::Integer = 0)
+    if kind != S_IFDIR
+        iszero(@ccall gc_safe = true unlinkat(dir::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
+        Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
+    end
     if recursive
-        reader = opendir(dir, name)
+        reader = opendir(dir, name, O_NOFOLLOW) # should it have become a link since, what that leads to is not to be emptied
         isnothing(reader) && failed("rm", name)
-        for (within, _) in reader
-            removeat(reader.dir, within, true)
+        for (within, itskind) in reader
+            removeat(reader.dir, within, true, itskind)
         end
     end
     checked("rm", name, @ccall gc_safe = true unlinkat(dir::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
