@@ -175,7 +175,12 @@ end
     end
 end
 
-mountable() = ispath("/dev/fuse") && !isnothing(Sys.which("fusermount3"))
+# Why nothing can be mounted here, if that is so. `fusermount3` mounts by running as root whoever starts it, which a sandbox may rule out
+unmountable = if !ispath("/dev/fuse") || isnothing(Sys.which("fusermount3"))
+    "/dev/fuse or fusermount3 is unavailable"
+elseif !iszero(Libc.geteuid()) && contains(read("/proc/self/status", String), r"^NoNewPrivs:\s*1$"m)
+    "this process may not gain the privilege to mount"
+end
 
 function mounted(body, root)
     mktempdir() do mountpoint
@@ -190,7 +195,7 @@ end
 
 output(cmd) = chomp(read(cmd, String))
 
-if mountable()
+if isnothing(unmountable)
     @testset "a read-only mount" begin
         mem = Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/")
         write(p"$mem/f.txt", "one"); mkdir(p"$mem/d"); write(p"$mem/d/deep.txt", "x" ^ 300_000)
@@ -240,5 +245,5 @@ if mountable()
         end
     end
 else
-    @info "Skipping the FUSE mount tests: /dev/fuse or fusermount3 is unavailable"
+    @info "Skipping the FUSE mount tests: $unmountable. `test/fusevm.sh` runs them in a virtual machine."
 end
