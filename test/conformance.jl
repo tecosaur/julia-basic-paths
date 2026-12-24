@@ -226,6 +226,7 @@ function writing(root)
             @test read(at("a/new"), String) == "234"
             truncate(at("a/new"), 2)
             @test read(at("a/new"), String) == "23"
+            @test read!(at("a/new"), zeros(UInt8, 2)) == b"23" && thrown(() -> read!(at("a/new"), zeros(UInt8, 3))) isa EOFError
             handle(at("a/new")) do file
                 @test thrown(() -> rm(file)) isa ArgumentError && thrown(() -> Base.rename(file, at("a/other"))) isa ArgumentError
                 @test write(file, "32") == 2 && read(file, String) == "32" == read(at("a/new"), String) && write(file, "23") == 2

@@ -78,6 +78,21 @@ end
     end
 end
 
+@testset "reading a file into an array on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, d)
+        file, numbers = joinpath(dir, P("file")), rand(Float32, 40, 50)
+        write(file, numbers)
+        for source in (file, only(Paths.children(dir)), handle(file), handle(file; read = true)), into in (zeros(Float32, 40, 50), zeros(Float32, 2000), Memory{Float32}(undef, 2000), view(zeros(Float32, 40, 60), :, 3:52), view(zeros(Float32, 80, 50), 1:2:79, :))
+            @test read!(source, into) === into && vec(into) == vec(numbers)
+        end
+        @test read!(file, zeros(UInt8, 3)) == read(file)[1:3] && isempty(read!(file, UInt8[]))
+        @test_throws EOFError read!(file, zeros(Float32, 2001))
+        @test_throws Paths.MissingPath read!(joinpath(dir, P("missing")), zeros(UInt8, 1))
+        Sys.islinux() && @test read!(p"/proc/cpuinfo", zeros(UInt8, 9)) == b"processor"[1:9] skip = Sys.ARCH != :x86_64
+    end
+end
+
 @testset "a directory is not removed through a link put in its place" begin
     mktempdir() do d
         mkdir(joinpath(d, "outside")); write(joinpath(d, "outside", "kept"), "x"); symlink("outside", joinpath(d, "link"))

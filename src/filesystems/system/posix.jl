@@ -203,7 +203,22 @@ function Base.read(path::Path{LocalFileHandle})
 end
 
 const PlainNumber = Union{Base.BitInteger, Base.IEEEFloat}
-const PlainData = Union{String, SubString{String}, Array{<:PlainNumber}, Memory{<:PlainNumber}}
+const PlainArray = Union{Array{<:PlainNumber}, Memory{<:PlainNumber}}
+const PlainData = Union{String, SubString{String}, PlainArray}
+
+function readfull!(fd::Descriptor, array::PlainArray)
+    filled, position = 0, 0
+    GC.@preserve array while filled < sizeof(array)
+        count, position = readsome(fd, Ptr{UInt8}(pointer(array)) + filled, sizeof(array) - filled, position)
+        iszero(count) && throw(EOFError())
+        filled += count
+    end
+    array
+end
+
+Base.read!(hdl::LocalFileHandle, array::PlainArray) = if isreading(hdl) readfull!(hdl, array) else open(io -> read!(io, array), hdl) end
+Base.read!(path::Path{LocalFileHandle}, array::PlainArray) =
+    withbase((base, at) -> closing(fd -> readfull!(fd, array), openfd(base, at, O_RDONLY)), path)
 
 function Base.write(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}, data::PlainData)
     withbase(path) do base, at

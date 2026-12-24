@@ -626,6 +626,7 @@ Base.arg_gen(path::Path) =
 Base.read(path::Path) = open(contents, path)
 Base.read(path::Path, ::Type{String}) = String(read(path))
 Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)
+Base.read!(path::Path, array::AbstractArray) = open(io -> read!(io, array), path)
 
 # The whole of what `io`, which has just been opened, reads
 contents(io::IO) = read(io)
