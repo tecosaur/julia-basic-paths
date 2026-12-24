@@ -15,7 +15,7 @@ end
 
 Base.cconvert(::Type{RawFD}, ::LocalFilesystem) = RawFD(AT_FDCWD)
 
-function openfd(base::LocalFileBase, name, flags::Integer, mode::Integer = 0)
+function openfd(base::LocalFileBase, name, flags::Integer, mode::Integer = 0o666)
     fd = @ccall gc_safe = true openat(base::RawFD, name::Ptr{UInt8}, (flags | O_CLOEXEC)::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("open", name)
     fd
@@ -32,9 +32,10 @@ end
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
-    (@ccall close(hdl.fd::RawFD)::Cint) < 0 && failed("close", "")
-    nothing
+    closefd(hdl.fd)
 end
+
+closefd(fd::RawFD) = checked("close", "", @ccall close(fd::RawFD)::Cint)
 
 isreading(hdl::LocalFileHandle) = iszero(hdl.flags & (O_PATH | O_WRONLY))
 iswriting(hdl::LocalFileHandle) = !iszero(hdl.flags & (O_WRONLY | O_RDWR))
@@ -114,11 +115,9 @@ end
 Base.open(base::LocalFileBase, path::PosixPath; lock::Bool = true, mode::Integer = 0o666, kwargs...) =
     stream(openfd(base, path, openflags(; kwargs...), mode), String(path), lock)
 
-# Reading and writing, during which other threads can collect garbage, as they cannot while an `IOStream` does either
+# Reading and writing
 
-const MAX_TRANSFER = 0x7ffff000 # as much as Linux reads or writes at once, where macOS refuses more
-const COPY_BUFFER_BYTES = 65536
-const UNSIZED_BYTES = 4096 # to begin with for what does not tell its size
+const READING, REPLACING = O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC
 
 # How many bytes `f(position)` read or wrote, and the position after them. What has no positions has `nothing` for one
 function transferred(f::F, operation::String, position::Union{Int, Nothing}) where {F}
@@ -132,7 +131,6 @@ function transferred(f::F, operation::String, position::Union{Int, Nothing}) whe
     end
 end
 
-# What one read gives, which may be less than `count` with more still to come, as from a pipe or a file of `/proc`
 readsome(fd, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
     transferred("read", position) do at
         if isnothing(at)
@@ -142,75 +140,17 @@ readsome(fd, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
         end
     end
 
-# Read until there are `count` bytes at `dest` or no more to read, and write all `count` bytes at `from`. Both give how
-# many that was and the position after them, which would be boxed were they not inlined
-@inline function readup(fd, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
-    filled = 0
-    while filled < count
-        n, position = readsome(fd, dest + filled, count - filled, position)
-        iszero(n) && break
-        filled += n
-    end
-    filled, position
-end
-
-@inline function writeall(fd, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
-    put = 0
-    while put < count
-        rest, left = from + put, min(count - put, MAX_TRANSFER)
-        n, position = transferred("write", position) do at
-            if isnothing(at)
-                @ccall gc_safe = true write(fd::RawFD, rest::Ptr{UInt8}, left::Csize_t)::Cssize_t
-            else
-                @ccall gc_safe = true pwrite(fd::RawFD, rest::Ptr{UInt8}, left::Csize_t, at::Int64)::Cssize_t
-            end
+writesome(fd, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
+    transferred("write", position) do at
+        if isnothing(at)
+            @ccall gc_safe = true write(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t)::Cssize_t
+        else
+            @ccall gc_safe = true pwrite(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t, at::Int64)::Cssize_t
         end
-        put += n
     end
-    put, position
-end
 
-# What was `held` already and then all from `position` on: to the size of the file if it has one, and else to its end
-function readrest(fd, position::Union{Int, Nothing}, held::AbstractVector{UInt8} = UInt8[])
-    filled, left = length(held), fdstat(fd).size - something(position, 0)
-    bytes = Base.StringVector(filled + if left > 0 left else UNSIZED_BYTES end)
-    copyto!(bytes, held)
-    while true
-        n, position = GC.@preserve bytes readup(fd, pointer(bytes) + filled, length(bytes) - filled, position)
-        filled += n
-        left <= 0 && filled == length(bytes) || return resize!(bytes, filled)
-        resize!(bytes, 2 * filled)
-    end
-end
-
-# `f(fd)`, with `fd` closed after. A system may tell only then that what was written has not been kept
-function closing(f::F, fd::RawFD) where {F}
-    done = try
-        f(fd)
-    catch
-        @ccall close(fd::RawFD)::Cint
-        rethrow()
-    end
-    checked("close", "", @ccall close(fd::RawFD)::Cint)
-    done
-end
-
-# `f` of what is at `path` as opened with `flags`, or of a handle itself where that will do
-opened(f::F, path::Path{LocalFileHandle}, flags::Integer, mode::Integer = 0) where {F} =
-    withbase((base, at) -> closing(f, openfd(base, at, flags, mode)), path)
-opened(f::F, hdl::LocalFileHandle, flags::Integer, ::Integer = 0) where {F} =
-    if flags == O_RDONLY && isreading(hdl) f(hdl) else closing(f, reopen(hdl, flags).fd) end
-
-contents(io::IOStream) = readrest(fd(io), 0)
-Base.read(path::Path{LocalFileHandle}) = opened(fd -> readrest(fd, 0), path, O_RDONLY)
-
-function Base.read!(path::Path{LocalFileHandle}, array::Union{Array{T}, Memory{T}}) where {T <: Union{Base.BitInteger, Base.IEEEFloat}}
-    filled = opened(fd -> GC.@preserve(array, first(readup(fd, Ptr{UInt8}(pointer(array)), sizeof(array), 0))), path, O_RDONLY)
-    if filled == sizeof(array) array else throw(EOFError()) end
-end
-
-Base.write(path::Path{LocalFileHandle}, data::Union{String, SubString{String}, Union{Array{T}, Memory{T}} where {T <: Union{Base.BitInteger, Base.IEEEFloat}}}) =
-    opened(fd -> GC.@preserve(data, first(writeall(fd, Ptr{UInt8}(pointer(data)), sizeof(data), nothing))), path, O_WRONLY | O_CREAT | O_TRUNC, 0o666)
+iofd(io::IOStream) = fd(io)
+fdsize(fd) = fdstat(fd).size
 
 # Stat
 
@@ -366,7 +306,7 @@ end
 function Base.touch(base::LocalFileBase, path::PosixPath)
     iszero(@ccall gc_safe = true utimensat(base::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
     Libc.errno() == Libc.ENOENT || failed("touch", path)
-    closing(Returns(nothing), openfd(base, path, O_WRONLY | O_CREAT, 0o666))
+    closing(Returns(nothing), openfd(base, path, O_WRONLY | O_CREAT))
 end
 
 Base.rm(base::LocalFileBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
@@ -424,7 +364,7 @@ end
 
 # Copy by hand what the kernel will not for these files
 function copyrest(from::RawFD, to::RawFD)
-    buf = Memory{UInt8}(undef, COPY_BUFFER_BYTES)
+    buf = Memory{UInt8}(undef, BUFFER_BYTES)
     GC.@preserve buf while true
         count = first(readsome(from, pointer(buf), length(buf), nothing))
         iszero(count) && return

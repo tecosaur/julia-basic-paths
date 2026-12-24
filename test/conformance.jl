@@ -229,7 +229,7 @@ function writing(root)
             @test read!(at("a/new"), zeros(UInt8, 2)) == b"23" && thrown(() -> read!(at("a/new"), zeros(UInt8, 3))) isa EOFError
             handle(at("a/new")) do file
                 @test thrown(() -> rm(file)) isa ArgumentError && thrown(() -> Base.rename(file, at("a/other"))) isa ArgumentError
-                @test write(file, "32") == 2 && read(file, String) == "32" == read(at("a/new"), String) && write(file, "23") == 2
+                @test write(file, "longer") == 6 && write(file, "32") == 2 && read(file, String) == "32" == read(at("a/new"), String) && write(file, "23") == 2
                 root isa FilePath && @test thrown(() -> realpath(file).path == realpath(at("a/new")).path || error("A handle is elsewhere")) isa Union{Nothing, UnsupportedOperation}
                 linked = thrown(() -> hardlink(file, at("a/linked")))
                 @test linked isa Union{Nothing, UnsupportedOperation} && thrown(() -> hardlink(at("a/new"), file)) isa ArgumentError

@@ -35,6 +35,8 @@ const FILE_READ_ATTRIBUTES = 0x00000080
 const SYNCHRONIZE          = 0x00100000
 
 const STATUS_DELETE_PENDING = reinterpret(Cint, 0xC0000055)
+const STATUS_END_OF_FILE = reinterpret(Cint, 0xC0000011)
+const STATUS_PIPE_BROKEN = reinterpret(Cint, 0xC000014B)
 const STATUS_NO_MORE_FILES = reinterpret(Cint, 0x80000006) # verified empirically
 
 const FILE_ATTRIBUTE_READONLY      = 0x00000001
@@ -226,9 +228,10 @@ end
 function Base.close(hdl::LocalFileHandle)
     hdl.open || return
     hdl.open = false
-    err = @ccall "kernel32".CloseHandle(hdl.fd::WindowsRawSocket)::Cint
-    iszero(err) && failed("CloseHandle")
+    closefd(hdl.fd)
 end
+
+closefd(fd::WindowsRawSocket) = (iszero(@ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint) && failed("CloseHandle"); nothing)
 
 function finalpath(hdl::LocalFileHandle)
     buf = Vector{UInt16}(undef, 8192) # caps the length of the path; grow it should long paths need supporting
@@ -261,10 +264,12 @@ Base.cd(dir::LocalFileHandle) = cd(finalpath(dir))
 Base.show(io::IO, hdl::LocalFileHandle) =
     print(io, "LocalFileHandle(", if isopen(hdl) finalpath(hdl) else "closed" end, ')')
 
-function reopen(hdl::LocalFileHandle, desired::UInt32)
+reopen(hdl::LocalFileHandle, opts::NamedTuple) = reopen(hdl, desiredaccess(opts), if opts.truncate FILE_OVERWRITE else FILE_OPEN end)
+
+function reopen(hdl::LocalFileHandle, desired::UInt32, disposition::UInt32 = FILE_OPEN)
     checkopen(hdl)
-    hdl.flags == desired && return hdl
-    fd = ntopen(C_NULL, transcode(UInt16, ntpath(finalpath(hdl))), desired | SYNCHRONIZE, FILE_OPEN,
+    hdl.flags == desired && disposition == FILE_OPEN && return hdl
+    fd = ntopen(C_NULL, transcode(UInt16, ntpath(finalpath(hdl))), desired | SYNCHRONIZE, disposition,
                 FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT)
     LocalFileHandle(fd, desired, true)
 end
@@ -329,13 +334,15 @@ function duphandle(hdl::LocalFileHandle)
 end
 
 # Takes ownership of `fd`: `_open_osfhandle` transfers the OS handle to the CRT fd, which the stream owns
-function crtio(fd::WindowsRawSocket, append::Bool)
+function stream(fd::WindowsRawSocket, append::Bool, lock::Bool)
     crtfd = ccall(:_open_osfhandle, Cint, (WindowsRawSocket, Cint), fd, CRT_O_BINARY | CRT_O_APPEND * append)
     if crtfd == -1
-        @ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint
+        closefd(fd)
         throw(SystemError("_open_osfhandle"))
     end
-    fdio("<LocalFilesystem>", crtfd, true) # without a name, `fdio` formats one from the descriptor
+    io = fdio("<LocalFilesystem>", crtfd, true) # without a name, `fdio` formats one from the descriptor
+    io._dolock = lock
+    io
 end
 
 desiredaccess(opts) =
@@ -351,26 +358,70 @@ end
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     opts = openoptions(; kwargs...)
-    access = desiredaccess(opts)
-    io = if hdl.flags == access && createdisposition(opts) == FILE_OPEN
-        crtio(duphandle(hdl), opts.append)
-    else
-        crtio(reopen(hdl, access).fd, opts.append)
-    end
-    io._dolock = lock
-    io
+    stream(if hdl.flags == desiredaccess(opts) && !opts.truncate duphandle(hdl) else reopen(hdl, opts).fd end, opts.append, lock)
 end
 
-function openio(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}; lock::Bool = true, exclusive::Bool = false, kwargs...)
+function Base.open(base::LocalFileBase, path::WindowsPath; lock::Bool = true, exclusive::Bool = false, kwargs...)
     opts = openoptions(; kwargs...)
-    io = crtio(ntopen(root, wname, desiredaccess(opts), if exclusive FILE_CREATE else createdisposition(opts) end,
-                      FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT),
-               opts.append)
-    io._dolock = lock
-    io
+    stream(openfd(base, path, opts, if exclusive FILE_CREATE else createdisposition(opts) end), opts.append, lock)
 end
 
-Base.open(base::LocalFileBase, path::WindowsPath; kwargs...) = openio(target(base, path)...; kwargs...)
+# Reading and writing
+
+const READING, REPLACING = openoptions(read = true), openoptions(write = true, create = true, truncate = true)
+
+openfd(base::LocalFileBase, path::WindowsPath, opts::NamedTuple, disposition::UInt32 = createdisposition(opts)) =
+    ntopen(target(base, path)..., desiredaccess(opts), disposition, FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT)
+
+isreading(hdl::LocalFileHandle) = !iszero(hdl.flags & GENERIC_READ)
+iswriting(hdl::LocalFileHandle) = !iszero(hdl.flags & GENERIC_WRITE)
+
+iofd(io::IOStream) = Libc._get_osfhandle(fd(io))
+
+function fdsize(fd)
+    size = Ref{Int64}(0)
+    @ccall "kernel32".GetFileSizeEx(fd::WindowsRawSocket, size::Ptr{Int64})::Cint # which fails for what has no size
+    size[]
+end
+
+# The NT calls give their status, and need no look at an error that something else might have replaced since. A position is
+# ignored by what has none, such as a pipe.
+
+function readsome(fd, dest::Ptr{UInt8}, count::Integer, position::Int)
+    iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
+    status = @ccall gc_safe = true "ntdll".NtReadFile(
+        fd::WindowsRawSocket,
+        C_NULL::Ptr{Cvoid}, # Event
+        C_NULL::Ptr{Cvoid}, # ApcRoutine
+        C_NULL::Ptr{Cvoid}, # ApcContext
+        iosb::Ptr{IO_STATUS_BLOCK},
+        dest::Ptr{UInt8},
+        min(count, MAX_TRANSFER)::UInt32,
+        Ref(Int64(position))::Ptr{Int64},
+        C_NULL::Ptr{UInt32})::Cint # Key
+    status in (STATUS_END_OF_FILE, STATUS_PIPE_BROKEN) && return 0, position
+    transferred("NtReadFile", status, iosb[], position)
+end
+
+function writesome(fd, from::Ptr{UInt8}, count::Integer, position::Int)
+    iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
+    status = @ccall gc_safe = true "ntdll".NtWriteFile(
+        fd::WindowsRawSocket,
+        C_NULL::Ptr{Cvoid}, # Event
+        C_NULL::Ptr{Cvoid}, # ApcRoutine
+        C_NULL::Ptr{Cvoid}, # ApcContext
+        iosb::Ptr{IO_STATUS_BLOCK},
+        from::Ptr{UInt8},
+        min(count, MAX_TRANSFER)::UInt32,
+        Ref(Int64(position))::Ptr{Int64},
+        C_NULL::Ptr{UInt32})::Cint # Key
+    transferred("NtWriteFile", status, iosb[], position)
+end
+
+function transferred(operation::String, status::Cint, iosb::IO_STATUS_BLOCK, position::Int)
+    ntsuccess(status) || failed(operation, doserror(status))
+    Int(iosb.Information), position + Int(iosb.Information)
+end
 
 # Directory iterator
 
@@ -530,11 +581,7 @@ const FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_LINK_INFORMATION, FI
 function opened(f::F, base::LocalFileBase, path::WindowsPath, desired::UInt32, disposition::UInt32 = FILE_OPEN, options::UInt32 = UInt32(0)) where {F}
     fd = ntopen(target(base, path)..., desired | SYNCHRONIZE, disposition,
                 options | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT)
-    try
-        f(fd)
-    finally
-        iszero(@ccall "kernel32".CloseHandle(fd::WindowsRawSocket)::Cint) && failed("CloseHandle")
-    end
+    closing(f, fd)
 end
 
 function setinformation(fd, class::Integer, info::Vector{UInt8})

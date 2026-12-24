@@ -5,7 +5,7 @@ using Paths: reader, writer
 
 function exercise(root)
     text = "one\r\ntwo\n\nfour" * "x"^200_000 * "\nlast"
-    file = joinpath(root, PosixPath("file"))
+    file = p"$root/file"
     @test writer(io -> (write(io, text[1:100]); write(io, text[101:end])), file) == length(text) - 100 && read(file, String) == text
     for source in (file, handle(file), handle(file; read = true))
         @test reader(io -> read(io, String), source) == reader(read ∘ IOReader, source) |> String == text
@@ -19,7 +19,7 @@ function exercise(root)
         reader(held) do a
             @test read(a, 3) == b"one"
             @test reader(b -> read(b, 3), held) == b"one" && read(held, String) == text
-            Sys.iswindows() || @test read(a, 2) == b"\r\n"
+            @test root isa Paths.MemoryFilepath || read(a, 2) == b"\r\n"
         end
         @test_throws Exception read(reader(identity, held)) # it is closed once `reader` returns, and the handle is not
         @test isopen(held)
@@ -30,15 +30,15 @@ function exercise(root)
         writer(io -> (seek(io, 5); write(io, "TWO")), held)
         @test read(file, String) == "ONE\r\nTWO" * text[9:end]
     end
-    @test_throws Paths.MissingPath reader(read, joinpath(root, PosixPath("missing")))
+    @test_throws Paths.MissingPath reader(read, p"$root/missing")
 end
 
 @testset "files by BufferIO" begin
     @testset "in memory" exercise(Paths.root(Paths.MemoryFilesystem()))
     mktempdir() do tmp
         dir = parse(Paths.LocalFilepath, tmp)
-        Sys.iswindows() || @testset "local" exercise(dir)
-        Sys.iswindows() || @testset "at once" begin
+        @testset "local" exercise(dir)
+        @testset "at once" begin
             numbers = collect(1:200_000)
             write(p"$dir/numbers", numbers)
             handle(p"$dir/numbers"; read = true) do held
@@ -51,7 +51,7 @@ end
                 @test reduce(vcat, fetch.(parts)) == numbers
             end
         end
-        Sys.iswindows() || @testset "where reads and seeks lead" begin
+        @testset "where reads and seeks lead" begin
             bytes = rand(UInt8, 300_000)
             write(p"$dir/bytes", bytes)
             reader(p"$dir/bytes") do io

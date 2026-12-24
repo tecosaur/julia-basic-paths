@@ -269,8 +269,8 @@ handle it writes over what is there, and keeps the rest.
 
 A handle on the local filesystem that was taken to `read` or `write` is read
 and written by position, and so each reader and writer has its own: any number
-can use the one handle at once. That is not so on Windows, or of other
-filesystems, where they are as the streams that `open` gives.
+can use the one handle at once. In other filesystems they are as the streams
+that `open` gives.
 
 # Examples
 

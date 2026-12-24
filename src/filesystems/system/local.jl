@@ -106,6 +106,7 @@ function cwd end
 else
     include("posix.jl")
 end
+include("io.jl")
 
 # Where a handle, a path from one, and a directory entry are, for a command or a message
 
