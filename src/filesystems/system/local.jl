@@ -76,9 +76,7 @@ const LocalRelpath = RelativePath{LocalFileHandle, PlatformPath}
 checkopen(hdl::LocalFileHandle) =
     isopen(hdl) || throw(ArgumentError("The file handle has been closed. Take a new one with `handle`."))
 
-# What a path is resolved from, and what a call can be given for a descriptor
 const LocalBase = Union{LocalFilesystem, LocalFileHandle}
-const Descriptor = Union{Base.OS_HANDLE, LocalFileHandle}
 
 # A call is given the handle itself, which so cannot be collected, and its descriptor closed, before the call returns
 Base.cconvert(::Type{Base.OS_HANDLE}, hdl::LocalFileHandle) = (checkopen(hdl); hdl)
@@ -108,8 +106,6 @@ end
 
 # Where a handle, a path from one, and a directory entry are, for a command or a message
 
-const LocalResource = Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}
-
 # The system goes on giving a path for what has been removed: that will do for a message, but leads nowhere or elsewhere
 function Base.pathof(hdl::LocalFileHandle)
     at = lastpath(hdl)
@@ -123,7 +119,7 @@ lastpath(entry::Entry{LocalFileHandle}) = lastpath(joinpath(entry))
 Base.convert(::Type{LocalFilepath}, hdl::LocalFileHandle) = @something pathof(hdl) failed("locate", lastpath(hdl), Libc.ENOENT)
 Base.convert(::Type{LocalFilepath}, path::LocalRelpath) = joinpath(convert(LocalFilepath, path.parent), path.path)
 Base.convert(::Type{LocalFilepath}, entry::Entry{LocalFileHandle}) = convert(LocalFilepath, joinpath(entry))
-Base.String(resource::LocalResource) = String(convert(LocalFilepath, resource))
+Base.String(resource::Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}) = String(convert(LocalFilepath, resource))
 
 # The working directory
 
@@ -155,6 +151,6 @@ end
 
 # A relative path is made absolute, so that what is listed can still be found once the working directory has changed
 directory(fs::LocalFilesystem, path::PlatformPath) = abspath(FilePath(fs, path))
-Base.print(io::IO, resource::LocalResource) = print(io, lastpath(resource))
-Base.arg_gen(resource::Union{LocalFilepath, LocalResource}) = [String(resource)]
+Base.print(io::IO, resource::Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}) = print(io, lastpath(resource))
+Base.arg_gen(resource::Path{LocalFileHandle}) = [String(resource)]
 Base.cconvert(::Type{Cstring}, path::LocalFilepath) = String(path)

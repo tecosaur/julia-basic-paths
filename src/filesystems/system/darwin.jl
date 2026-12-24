@@ -67,7 +67,7 @@ closestream(dir::Ptr{Cvoid}) = @ccall closedir(dir::Ptr{Cvoid})::Cint
 const F_GETPATH = 50
 const MAXPATHLEN = 1024
 
-function handlepath(fd::Descriptor)
+function handlepath(fd::LocalFileHandle)
     path = Vector{UInt8}(undef, MAXPATHLEN)
     if (@ccall gc_safe = true fcntl(fd::RawFD, F_GETPATH::Cint; path::Ptr{UInt8})::Cint) < 0
         Libc.errno() == Libc.ENOENT || failed("locate", "")

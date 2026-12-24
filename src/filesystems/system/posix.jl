@@ -37,7 +37,7 @@ function Base.close(hdl::LocalFileHandle)
 end
 
 # Another descriptor for what `fd` has open, at its start. The two share a position
-function dupfd(fd::Descriptor)
+function dupfd(fd::LocalFileHandle)
     copy = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
     reinterpret(Int32, copy) < 0 && failed("open", "")
     @ccall gc_safe = true lseek(copy::RawFD, 0::Int64, 0::Cint)::Int64 # which a pipe refuses, having no positions
@@ -54,8 +54,6 @@ end
 
 # A path as the kernel gives it: absolute, and already in the form that a `PosixPath` keeps
 kernelpath(path::String) = LocalFilepath(PosixPath(GenericPlainPath{PosixPath}(path, 1)))
-# What has been removed is nowhere, for which Linux gives a path that says so, and other systems none
-descriptorpath(fd::Descriptor) = (path = handlepath(fd); kernelpath(if isempty(path) "/ (deleted)" else path end))
 
 function cwd()
     buf = Vector{UInt8}(undef, 256)
@@ -66,7 +64,8 @@ function cwd()
     kernelpath(GC.@preserve buf unsafe_string(pointer(buf)))
 end
 
-lastpath(hdl::LocalFileHandle) = descriptorpath(hdl)
+# What has been removed is nowhere, for which Linux gives a path that says so, and other systems none
+lastpath(hdl::LocalFileHandle) = (path = handlepath(hdl); kernelpath(if isempty(path) "/ (deleted)" else path end))
 
 function Base.show(io::IO, hdl::LocalFileHandle)
     show(io, handle)
@@ -98,25 +97,20 @@ function openflags(; read     :: Union{Bool, Nothing} = nothing,
     flags
 end
 
-const STREAM_NAME = "<LocalFilesystem>" # spares `fdio` formatting a name from the descriptor
+function stream(fd::RawFD, name::String, lock::Bool)
+    io = fdio(name, reinterpret(Int32, fd), true)
+    io._dolock = lock
+    io
+end
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     checkopen(hdl)
     flags = openflags(; kwargs...)
-    fd = if hdl.flags == flags dupfd(hdl) else reopen(hdl, flags).fd end
-    io = fdio(STREAM_NAME, reinterpret(Int32, fd), true)
-    io._dolock = lock
-    io
+    stream(if hdl.flags == flags dupfd(hdl) else reopen(hdl, flags).fd end, "<LocalFilesystem>", lock)
 end
 
-function openio(base::LocalBase, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
-    fd = openfd(base, name, openflags(; kwargs...), mode)
-    io = fdio(label, reinterpret(Int32, fd), true)
-    io._dolock = lock
-    io
-end
-
-Base.open(base::LocalBase, path::PosixPath; kwargs...) = openio(base, path, String(path); kwargs...)
+Base.open(base::LocalBase, path::PosixPath; lock::Bool = true, mode::Integer = 0o666, kwargs...) =
+    stream(openfd(base, path, openflags(; kwargs...), mode), String(path), lock)
 
 # Reading and writing, during which other threads can collect garbage, as they cannot while an `IOStream` does either
 
@@ -136,7 +130,8 @@ function transferred(f::F, operation::String, position::Union{Int, Nothing}) whe
     end
 end
 
-readsome(fd::Descriptor, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
+# What one read gives, which may be less than `count` with more still to come, as from a pipe or a file of `/proc`
+readsome(fd, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
     transferred("read", position) do at
         if isnothing(at)
             @ccall gc_safe = true read(fd::RawFD, dest::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t)::Cssize_t
@@ -145,40 +140,45 @@ readsome(fd::Descriptor, dest::Ptr{UInt8}, count::Integer, position::Union{Int, 
         end
     end
 
-writesome(fd::Descriptor, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
-    transferred("write", position) do at
-        if isnothing(at)
-            @ccall gc_safe = true write(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t)::Cssize_t
-        else
-            @ccall gc_safe = true pwrite(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t, at::Int64)::Cssize_t
-        end
+# Read until there are `count` bytes at `dest` or no more to read, and write all `count` bytes at `from`. Both give how
+# many that was and the position after them, which would be boxed were they not inlined
+@inline function readup(fd, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
+    filled = 0
+    while filled < count
+        n, position = readsome(fd, dest + filled, count - filled, position)
+        iszero(n) && break
+        filled += n
     end
-
-# What was `held` already and then all from `position` on, to the size of the file, or else until there is no more:
-# a read that gives less than was asked for is not the last one, for a pipe or a file of `/proc`
-function readrest(fd::Descriptor, position::Union{Int, Nothing}, held::AbstractVector{UInt8} = UInt8[])
-    filled = length(held)
-    size = filled + fdstat(fd).size - something(position, 0)
-    sized = size > filled
-    bytes = Base.StringVector(if sized size else filled + UNSIZED_BYTES end)
-    copyto!(bytes, held)
-    while !sized || filled < size
-        filled == length(bytes) && resize!(bytes, 2 * filled)
-        count, position = GC.@preserve bytes readsome(fd, pointer(bytes, filled + 1), length(bytes) - filled, position)
-        iszero(count) && break
-        filled += count
-    end
-    resize!(bytes, filled)
+    filled, position
 end
 
-# Write all `count` bytes, and give the position after them
-function writeall(fd::Descriptor, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
+@inline function writeall(fd, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing})
     put = 0
     while put < count
-        n, position = writesome(fd, from + put, count - put, position)
+        rest, left = from + put, min(count - put, MAX_TRANSFER)
+        n, position = transferred("write", position) do at
+            if isnothing(at)
+                @ccall gc_safe = true write(fd::RawFD, rest::Ptr{UInt8}, left::Csize_t)::Cssize_t
+            else
+                @ccall gc_safe = true pwrite(fd::RawFD, rest::Ptr{UInt8}, left::Csize_t, at::Int64)::Cssize_t
+            end
+        end
         put += n
     end
-    position
+    put, position
+end
+
+# What was `held` already and then all from `position` on: to the size of the file if it has one, and else to its end
+function readrest(fd, position::Union{Int, Nothing}, held::AbstractVector{UInt8} = UInt8[])
+    filled, left = length(held), fdstat(fd).size - something(position, 0)
+    bytes = Base.StringVector(filled + if left > 0 left else UNSIZED_BYTES end)
+    copyto!(bytes, held)
+    while true
+        n, position = GC.@preserve bytes readup(fd, pointer(bytes) + filled, length(bytes) - filled, position)
+        filled += n
+        left <= 0 && filled == length(bytes) || return resize!(bytes, filled)
+        resize!(bytes, 2 * filled)
+    end
 end
 
 # `f(fd)`, with `fd` closed after. A system may tell only then that what was written has not been kept
@@ -193,41 +193,24 @@ function closing(f::F, fd::RawFD) where {F}
     done
 end
 
+# `f` of what is at `path` as opened with `flags`, or of a handle itself where that will do
+opened(f::F, path::Path{LocalFileHandle}, flags::Integer, mode::Integer = 0) where {F} =
+    withbase((base, at) -> closing(f, openfd(base, at, flags, mode)), path)
+function opened(f::F, hdl::LocalFileHandle, flags::Integer, ::Integer = 0) where {F}
+    checkopen(hdl)
+    if flags == O_RDONLY && isreading(hdl) f(hdl) else closing(f, reopen(hdl, flags).fd) end
+end
+
 contents(io::IOStream) = readrest(fd(io), 0)
-Base.read(hdl::LocalFileHandle) = if isreading(hdl) readrest(hdl, 0) else open(contents, hdl) end
+Base.read(path::Path{LocalFileHandle}) = opened(fd -> readrest(fd, 0), path, O_RDONLY)
 
-function Base.read(path::Path{LocalFileHandle})
-    withbase(path) do base, at
-        closing(fd -> readrest(fd, 0), openfd(base, at, O_RDONLY))
-    end
+function Base.read!(path::Path{LocalFileHandle}, array::Union{Array{T}, Memory{T}}) where {T <: Union{Base.BitInteger, Base.IEEEFloat}}
+    filled = opened(fd -> GC.@preserve(array, first(readup(fd, Ptr{UInt8}(pointer(array)), sizeof(array), 0))), path, O_RDONLY)
+    if filled == sizeof(array) array else throw(EOFError()) end
 end
 
-const PlainNumber = Union{Base.BitInteger, Base.IEEEFloat}
-const PlainArray = Union{Array{<:PlainNumber}, Memory{<:PlainNumber}}
-const PlainData = Union{String, SubString{String}, PlainArray}
-
-function readfull!(fd::Descriptor, array::PlainArray)
-    filled, position = 0, 0
-    GC.@preserve array while filled < sizeof(array)
-        count, position = readsome(fd, Ptr{UInt8}(pointer(array)) + filled, sizeof(array) - filled, position)
-        iszero(count) && throw(EOFError())
-        filled += count
-    end
-    array
-end
-
-Base.read!(hdl::LocalFileHandle, array::PlainArray) = if isreading(hdl) readfull!(hdl, array) else open(io -> read!(io, array), hdl) end
-Base.read!(path::Path{LocalFileHandle}, array::PlainArray) =
-    withbase((base, at) -> closing(fd -> readfull!(fd, array), openfd(base, at, O_RDONLY)), path)
-
-function Base.write(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}, data::PlainData)
-    withbase(path) do base, at
-        closing(openfd(base, at, O_WRONLY | O_CREAT | O_TRUNC, 0o666)) do fd
-            GC.@preserve data writeall(fd, Ptr{UInt8}(pointer(data)), sizeof(data), nothing)
-        end
-    end
-    sizeof(data)
-end
+Base.write(path::Path{LocalFileHandle}, data::Union{String, SubString{String}, Union{Array{T}, Memory{T}} where {T <: Union{Base.BitInteger, Base.IEEEFloat}}}) =
+    opened(fd -> GC.@preserve(data, first(writeall(fd, Ptr{UInt8}(pointer(data)), sizeof(data), nothing))), path, O_WRONLY | O_CREAT | O_TRUNC, 0o666)
 
 # Stat
 
@@ -235,7 +218,7 @@ statinterpret(si::StatForm) =
     PosixStat(si.dev, si.ino, si.mode, si.nlink, si.uid, si.gid, si.rdev, si.size, si.blksize, si.blocks,
               muladd(si.mnsecs, 1e-9, si.msecs), muladd(si.cnsecs, 1e-9, si.csecs))
 
-function fdstat(fd::Descriptor)
+function fdstat(fd)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstat(fd::RawFD, statbuf::Ref{StatForm})::Int32
     err < 0 && failed("stat", "")
@@ -465,10 +448,11 @@ linktext(hdl::LocalFileHandle) = handlelink(hdl)
 function Base.realpath(base::LocalBase, text::AbstractString)
     fd = @ccall gc_safe = true openat(base::RawFD, text::Cstring, (O_PATH | O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("realpath", text)
+    hdl = LocalFileHandle(fd, O_PATH, true)
     try
-        descriptorpath(fd)
+        lastpath(hdl)
     finally
-        @ccall close(fd::RawFD)::Cint
+        close(hdl)
     end
 end
 

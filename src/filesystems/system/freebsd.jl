@@ -64,7 +64,7 @@ const F_KINFO = 22
 const KINFO_FILE_SIZE = 1392
 const KINFO_PATH_OFFSET = 368
 
-function handlepath(fd::Descriptor)
+function handlepath(fd::LocalFileHandle)
     info = zeros(UInt8, KINFO_FILE_SIZE)
     GC.@preserve info begin
         unsafe_store!(Ptr{Cint}(pointer(info)), KINFO_FILE_SIZE) # `kf_structsize`, which the caller must set

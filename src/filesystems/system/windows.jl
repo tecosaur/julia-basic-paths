@@ -541,7 +541,7 @@ function opened(f::F, base::LocalBase, path::WindowsPath, desired::UInt32, dispo
     end
 end
 
-function setinformation(fd::Descriptor, class::Integer, info::Vector{UInt8})
+function setinformation(fd, class::Integer, info::Vector{UInt8})
     iosb = Ref(IO_STATUS_BLOCK(0, 0, 0))
     status = @ccall "ntdll".NtSetInformationFile(fd::WindowsRawSocket, iosb::Ptr{IO_STATUS_BLOCK}, info::Ptr{UInt8},
                                                 length(info)::UInt32, class::Cint)::Cint
@@ -581,7 +581,7 @@ Base.rename(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::Windo
 # Metadata
 
 # `FILE_BASIC_INFORMATION`: four times and the attributes, of which a zero leaves what is there
-function setbasic(fd::Descriptor, atime::Real, mtime::Real, attributes::Integer)
+function setbasic(fd, atime::Real, mtime::Real, attributes::Integer)
     stamp(time) = if iszero(time) Int64(0) else round(Int64, time * 1e7) + FILETIME_EPOCH_OFFSET end
     setinformation(fd, FILE_BASIC_INFORMATION, collect(reinterpret(UInt8, Int64[0, stamp(atime), stamp(mtime), 0, attributes])))
 end
@@ -620,7 +620,7 @@ fullpath(::LocalFilesystem, path::WindowsPath) = String(path)
 fullpath(hdl::LocalFileHandle, path::WindowsPath) = string(finalpath(hdl), '\\', String(path))
 
 # `REPARSE_DATA_BUFFER`, in which a symbolic link has flags before its names and a junction has not
-function reparsetarget(fd::Descriptor)
+function reparsetarget(fd)
     data, returned = zeros(UInt8, 16384), Ref{UInt32}(0)
     ok = @ccall "kernel32".DeviceIoControl(fd::WindowsRawSocket, FSCTL_GET_REPARSE_POINT::UInt32, C_NULL::Ptr{Cvoid}, 0::UInt32,
                                            data::Ptr{UInt8}, length(data)::UInt32, returned::Ptr{UInt32}, C_NULL::Ptr{Cvoid})::Cint

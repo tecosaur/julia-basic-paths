@@ -14,9 +14,8 @@ Base.isreadonly(::ReadOnlyFilesystem) = true
 const ReadOnlyBase = LayerBase{<:ReadOnlyFilesystem}
 
 # What is not known to leave things as they are is refused
-const Asking = Union{typeof(stat), typeof(lstat), typeof(linktext), typeof(children), typeof(isreadable), typeof(iswritable), typeof(isexecutable)}
-
-forward(f::Fn, base::ReadOnlyBase, path::AbstractPath) where {Fn <: Asking} = f(inner(base), path)
+forward(f::Union{typeof(stat), typeof(lstat), typeof(linktext), typeof(children), typeof(isreadable), typeof(iswritable), typeof(isexecutable)},
+        base::ReadOnlyBase, path::AbstractPath) = f(inner(base), path)
 forward(f::Fn, base::ReadOnlyBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = unsupported(f, base, path)
 forward(f::Fn, hdl::LayerHandle{<:ReadOnlyFilesystem}, ::Real...) where {Fn <: MetadataSetter} = unsupported(f, hdl, "")
 transfer(f::Fn, base::ReadOnlyBase, path::AbstractPath, ::LayerBase, ::AbstractPath; kwargs...) where {Fn} = unsupported(f, base, path)

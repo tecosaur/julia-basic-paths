@@ -74,11 +74,11 @@ readentries(fd::RawFD, buf::Memory{UInt8}) = @ccall gc_safe = true getdents64(fd
 rewind(fd::RawFD) = @ccall gc_safe = true lseek(fd::RawFD, 0::Int64, 0::Cint)::Int64
 closestream(fd::RawFD) = @ccall close(fd::RawFD)::Cint
 
-# The path by which the kernel gives what `fd` has open, for as long as that is kept from being collected
-procpath(fd::Descriptor) = string("/proc/self/fd/", reinterpret(Int32, Base.unsafe_convert(RawFD, Base.cconvert(RawFD, fd))))
+# The path by which the kernel gives what `hdl` has open, for as long as that is kept from being collected
+procpath(hdl::LocalFileHandle) = (checkopen(hdl); string("/proc/self/fd/", reinterpret(Int32, hdl.fd)))
 
 reopenfd(fd::LocalFileHandle, flags::Integer) = GC.@preserve fd @ccall gc_safe = true open(procpath(fd)::Cstring, (flags | O_CLOEXEC)::Cint)::RawFD
-handlepath(fd::Descriptor) = GC.@preserve fd readlink(procpath(fd))
+handlepath(fd::LocalFileHandle) = GC.@preserve fd readlink(procpath(fd))
 handleaccess(fd::LocalFileHandle, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
 handlelink(fd::LocalFileHandle) = readlinkat(fd, "")
 
@@ -136,12 +136,7 @@ function statinroot(root::LocalFileHandle, path::String, follow::Bool)
         unrooted(err) || failed("stat", path, err)
         return
     end
-    statbuf = Ref{StatForm}()
-    err = @ccall gc_safe = true fstat(fd::Cint, statbuf::Ref{StatForm})::Int32
-    errno = Libc.errno()
-    @ccall close(fd::Cint)::Cint
-    err < 0 && failed("stat", path, errno)
-    statinterpret(statbuf[])
+    closing(fdstat, RawFD(fd))
 end
 
 function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mode::Integer = 0o666, kwargs...)
@@ -153,9 +148,7 @@ function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mo
         unrooted(err) || failed("open", path, err)
         return
     end
-    io = fdio(path, fd % Int32, true)
-    io._dolock = lock
-    io
+    stream(RawFD(fd), path, lock)
 end
 
 const RENAME_NOREPLACE = 1
