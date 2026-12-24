@@ -1,5 +1,12 @@
 # System path types
 
+"""
+    PosixPath(path::AbstractString)
+    PosixPath(segments::AbstractVector{<:AbstractString})
+
+A pure path as POSIX systems write them, with `/` between its segments, whatever
+the system that Julia is running on. The literal is `p"..."posix`.
+"""
 struct PosixPath <: PlainPath{Unbound}
     path::GenericPlainPath{PosixPath}
 end
@@ -7,6 +14,15 @@ end
 separator(::Type{PosixPath}) = '/'
 genericpath(path::PosixPath) = path.path
 
+"""
+    WindowsPath(path::AbstractString)
+    WindowsPath(segments::AbstractVector{<:AbstractString})
+
+A pure path as Windows writes them, whatever the system that Julia is running
+on. Its segments have `\\` between them, and may be written with `/`. The root
+of an absolute path is a drive (`C:`) or a share (`\\\\server\\share`). The
+literal is `p"..."win`.
+"""
 struct WindowsPath <: PlainPath{Unbound}
     path::GenericPlainPath{WindowsPath}
 end

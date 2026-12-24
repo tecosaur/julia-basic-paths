@@ -134,6 +134,7 @@ statwithin(base::JailBase, path::AbstractPath, follow::Bool) =
     @something shortcut(statinroot, filesystem(base), origin(base), path, follow) orabsent(() -> resolved(stat, base, path; follow))
 
 Base.stat(base::JailBase, path::AbstractPath) = statwithin(base, path, true)
+
 function Base.open(base::JailBase, path::AbstractPath; exclusive::Bool = false, kwargs...)
     direct = shortcut((root, at, _) -> openioinroot(root, at; exclusive, kwargs...), filesystem(base), origin(base), path, true)
     isnothing(direct) || return direct
@@ -141,11 +142,7 @@ function Base.open(base::JailBase, path::AbstractPath; exclusive::Bool = false, 
 end
 
 for f in (:isreadable, :iswritable, :isexecutable)
-    @eval function Base.$f(base::JailBase, path::AbstractPath)
-        ispath(stat(base, path)) || return false
-        hdl = within(base, path)
-        try $f(hdl) finally close(hdl) end
-    end
+    @eval Base.$f(base::JailBase, path::AbstractPath) = ispath(stat(base, path)) && resolved($f, base, path)
 end
 
 # The directory is listed from a handle to it, which is not needed once the listing has one of its own

@@ -102,7 +102,7 @@ function descend(fs::SnapshotFilesystem, from::Vector{Tuple{UInt64, UInt16}}, pa
         found = findfirst(entry -> entry.name == name, entries)
         isnothing(found) && failed("resolve", path, Libc.ENOENT)
         entry = entries[found]
-        if entry.mode & 0o170000 == S_IFLNK && (follow || index < length(names))
+        if entry.mode & S_IFMT == S_IFLNK && (follow || index < length(names))
             passed = descend(fs, passed, String(copy(fs.store.blobs[entry.id])), true, hops + 1)
         else
             push!(passed, (entry.id, entry.mode))
@@ -121,8 +121,8 @@ function Base.stat(hdl::ObjectHandle)
     PosixStat(0, hdl.id, hdl.mode, 1, 0, 0, 0, size, 512, cld(size, 512), 0.0, 0.0)
 end
 
-Base.isdir(hdl::ObjectHandle) = hdl.mode & 0o170000 == S_IFDIR
-Base.islink(hdl::ObjectHandle) = hdl.mode & 0o170000 == S_IFLNK
+Base.isdir(hdl::ObjectHandle) = hdl.mode & S_IFMT == S_IFDIR
+Base.islink(hdl::ObjectHandle) = hdl.mode & S_IFMT == S_IFLNK
 
 function Base.open(hdl::ObjectHandle; kwargs...)
     isdir(hdl) && failed("open", "", Libc.EISDIR)

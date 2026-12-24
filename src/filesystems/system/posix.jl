@@ -45,7 +45,7 @@ function dupfd(fd::LocalFileHandle)
 end
 
 function reopen(hdl::LocalFileHandle, flags::Integer)
-    isopen(hdl) || return hdl # Downstream methods should check for open-ness
+    checkopen(hdl)
     hdl.flags == flags && return hdl
     newfd = reopenfd(hdl, flags)
     reinterpret(Int32, newfd) < 0 && failed("open", "")
@@ -104,7 +104,6 @@ function stream(fd::RawFD, name::String, lock::Bool)
 end
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
-    checkopen(hdl)
     flags = openflags(; kwargs...)
     stream(if hdl.flags == flags dupfd(hdl) else reopen(hdl, flags).fd end, "<LocalFilesystem>", lock)
 end
@@ -196,10 +195,8 @@ end
 # `f` of what is at `path` as opened with `flags`, or of a handle itself where that will do
 opened(f::F, path::Path{LocalFileHandle}, flags::Integer, mode::Integer = 0) where {F} =
     withbase((base, at) -> closing(f, openfd(base, at, flags, mode)), path)
-function opened(f::F, hdl::LocalFileHandle, flags::Integer, ::Integer = 0) where {F}
-    checkopen(hdl)
+opened(f::F, hdl::LocalFileHandle, flags::Integer, ::Integer = 0) where {F} =
     if flags == O_RDONLY && isreading(hdl) f(hdl) else closing(f, reopen(hdl, flags).fd) end
-end
 
 contents(io::IOStream) = readrest(fd(io), 0)
 Base.read(path::Path{LocalFileHandle}) = opened(fd -> readrest(fd, 0), path, O_RDONLY)

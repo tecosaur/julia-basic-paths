@@ -23,6 +23,8 @@ end
     @test String(joinpath(P("a/b"), P("../c/dd"))) == "a/c/dd"
     @test String(joinpath(P("a"), P(".."))) == "."
     @test_throws Paths.InsufficientParents joinpath(P("/"), P(".."))
+    @test sprint(showerror, Paths.InsufficientParents(P("/"), 1)) == "Cannot go up 1 parent from /, which has no parents."
+    @test sprint(showerror, Paths.InsufficientParents(P("/a"), 11)) == "Cannot go up 11 parents from /a, which has 1 parent."
     @test String(joinpath(P("/"), P("a"))) == "/a"
     @test String(joinpath(P("/"), P("a/b"))) == "/a/b"
     @test joinpath(WindowsPath("C:"), WindowsPath("a")) === WindowsPath("C:/a")
@@ -1637,6 +1639,10 @@ end
         mkdir(p"$root/jail")
         exercise(Paths.FilePath(Paths.JailedFilesystem(p"$root/jail"), P("/")))
     end
+end
+
+@testset "every public name has its documentation" begin
+    @test isempty(filter(name -> name != :Paths && !haskey(Base.Docs.meta(Paths), Base.Docs.Binding(Paths, name)), names(Paths)))
 end
 
 @testset "a tidy path is one that parsing leaves as it is" begin

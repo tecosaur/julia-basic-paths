@@ -15,9 +15,8 @@ You can skip implementing the `String` method if you implement
 the generic backed methods:
 
 ```
-genericpath(path::PlainPath) -> GenericPlainPath | GenexicPlainPathBuf
+genericpath(path::PlainPath) -> GenericPlainPath
 T(path::GenericPlainPath{T}) -> T
-T(path::GenericPlainPathBuf{T}) -> T
 ```
 
 By implementing these methods, the [`AbstractPath`](@ref) interface is also
@@ -116,18 +115,8 @@ struct InsufficientParents{T <: AbstractPath} <: PathException{T}
 end
 
 function Base.showerror(io::IO, e::InsufficientParents{T}) where {T}
-    nth(n::Int) = if n % 10 == 1
-        "st"
-    elseif n % 10 == 2
-        "nd"
-    elseif n % 10 == 3
-        "rd"
-    else "th" end
-    if e.needed == 1
-        print(io, "Tried to acquire the parent of a path with no parent: $(string(e.path)).")
-    else
-        print(io, "Tried to acquire the $(e.needed)$(nth(e.needed)) parent of the path $(string(e.path)), which only has $(length(e.path)-1) parents.")
-    end
+    counted(n::Int) = string(if iszero(n) "no" else n end, if isone(n) " parent" else " parents" end)
+    print(io, "Cannot go up ", counted(e.needed), " from ", e.path, ", which has ", counted(length(e.path) - 1), '.')
 end
 
 struct EmptyPath{T <: AbstractPath} <: PathException{T} end
@@ -160,11 +149,6 @@ function Base.showerror(io::IO, e::InvalidSegment{T}) where {T}
     print(io, "Invalid segment in $T: ")
     show(io, e.segment)
     print(io, ' ', description)
-    if isnothing(e.particular)
-        print(io, '.')
-    else
-        print(io, ' ')
-        show(io, e.particular)
-        print(io, '.')
-    end
+    isnothing(e.particular) || print(io, ' ', repr(e.particular))
+    print(io, '.')
 end

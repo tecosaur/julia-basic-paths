@@ -85,7 +85,7 @@ function TarArchive(io::IO)
     TarArchive(io, members, listing, ReentrantLock())
 end
 
-Base.isdir(member::TarMember) = member.mode & 0o170000 == S_IFDIR
+Base.isdir(member::TarMember) = member.mode & S_IFMT == S_IFDIR
 
 memberkey(name::AbstractString) = String(strip(chopprefix(name, "./"), '/'))
 

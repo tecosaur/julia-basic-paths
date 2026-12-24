@@ -493,7 +493,7 @@ function Base.chmod(hdl::MemoryFileHandle, mode::Integer)
     checkopen(hdl)
     @lock hdl.fs.lock begin
         inode = live(hdl.node).inode
-        inode.mode = inode.mode & 0o170000 | mode & 0o7777
+        inode.mode = inode.mode & S_IFMT | mode & 0o7777
         inode.ctime = time()
     end
     nothing

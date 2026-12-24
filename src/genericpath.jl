@@ -4,8 +4,6 @@ struct GenericPlainPath{P <: PlainPath} <: PlainPath{Unbound}
     data::String
     rootsep::UInt16
     lastsep::UInt16
-    # NOTE: taking padding into account, we have a free extra
-    # 4B of memory here we could use for /something/ else.
     # A separator within the root is not one between segments
     GenericPlainPath{P}(data::String, rootsep::Integer, lastsep::Integer) where {P} =
         new{P}(data, rootsep, if lastsep > rootsep lastsep else 0 end)

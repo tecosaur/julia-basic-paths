@@ -569,7 +569,7 @@ Base.truncate(base::FilesystemBase, path::AbstractPath, size::Integer) =
 Base.truncate(hdl::AbstractFileHandle, size::Integer) =
     open(io -> (truncate(io, size); nothing), hdl; write = true, create = false, truncate = false)
 
-# Metadata
+# Copying
 
 """
     copyfile(base, path, tobase, topath)
@@ -606,6 +606,7 @@ not resolve to a directory.
 !!! note
      Part of the [`AbstractFilesystem`](@ref) interface.
 """
+children
 
 # Path standard type
 
@@ -670,10 +671,10 @@ function (m::MapReducer)(node, entries)
     m.mergefn(m.branchfn(node), m.reducefn(Iterators.map(value, Iterators.filter(!m.ignore, entries))))
 end
 
-# A link is followed only to a directory that it is not within, or the walk would never end
 # What tells the directory `dir` from the others being walked, where its filesystem can
 walked(dir) = @something fileid(stat(dir)) (UInt(0), UInt(0))
 
+# A link is followed only to a directory that it is not within, or the walk would never end
 function entered(m::MapReducer, dir)
     m.followlinks || return m(dir)
     id = walked(dir)
@@ -683,8 +684,6 @@ function entered(m::MapReducer, dir)
     pop!(m.within)
     value
 end
-
-
 
 """
     mapreducepath(branchfn::Function, leaffn::Function, mergefn::Function, reducefn::Function, path::Path; [ignore::Function, followlinks::Bool])

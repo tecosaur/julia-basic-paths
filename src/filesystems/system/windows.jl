@@ -262,7 +262,7 @@ Base.show(io::IO, hdl::LocalFileHandle) =
     print(io, "LocalFileHandle(", if isopen(hdl) finalpath(hdl) else "closed" end, ')')
 
 function reopen(hdl::LocalFileHandle, desired::UInt32)
-    isopen(hdl) || return hdl # Downstream methods should check for open-ness
+    checkopen(hdl)
     hdl.flags == desired && return hdl
     fd = ntopen(C_NULL, transcode(UInt16, ntpath(finalpath(hdl))), desired | SYNCHRONIZE, FILE_OPEN,
                 FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT)
@@ -314,7 +314,6 @@ Base.stat(hdl::LocalFileHandle) = statinterpret(fileinformation(hdl))
 # Handles are opened on the reparse point itself, so `stat` is already `lstat`
 Base.islink(hdl::LocalFileHandle) = !iszero(fileinformation(hdl)[1] & FILE_ATTRIBUTE_REPARSE_POINT)
 
-
 # Opening IO streams
 
 # A duplicate refers to the same file object as its source, and so shares its file position, like a posix `dup`
@@ -351,7 +350,6 @@ else
 end
 
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
-    checkopen(hdl)
     opts = openoptions(; kwargs...)
     access = desiredaccess(opts)
     io = if hdl.flags == access && createdisposition(opts) == FILE_OPEN
@@ -520,8 +518,6 @@ for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), 
 end
 
 # Mutation
-#
-# FIXME: Written from the documentation of each call, and run under Wine alone, never on Windows.
 
 const DELETE = 0x00010000
 const FILE_WRITE_ATTRIBUTES = 0x00000100
