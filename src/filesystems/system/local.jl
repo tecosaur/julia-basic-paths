@@ -87,6 +87,9 @@ openinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 statinroot(::LocalFileHandle, ::AbstractString, ::Bool) = nothing
 openioinroot(::LocalFileHandle, ::AbstractString; kwargs...) = nothing
 
+# Whether the system tells that `path` leads through no symbolic link, and so is where it leads
+linkless(::PlainPath) = false
+
 """
     cwd() -> LocalFilepath
 
@@ -134,7 +137,8 @@ Base.abspath(path::Union{LocalRelpath, Entry{LocalFileHandle}}) = convert(LocalF
 
 # The system tells where a handle is, which is where a path leads once every link has been followed
 Base.realpath(hdl::LocalFileHandle) = convert(LocalFilepath, hdl)
-Base.realpath(path::Union{LocalFilepath, LocalRelpath, Entry{LocalFileHandle}}) = handle(lastpath, path)
+Base.realpath(path::Union{LocalRelpath, Entry{LocalFileHandle}}) = handle(lastpath, path)
+Base.realpath(path::LocalFilepath) = if linkless(path.path) path else handle(lastpath, path) end
 
 Base.cd(dir::Path{LocalFileHandle}) = handle(cd, dir)
 

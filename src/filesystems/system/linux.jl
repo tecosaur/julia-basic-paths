@@ -110,7 +110,7 @@ function kernelcopy(from::RawFD, to::RawFD, size::Integer)
     copied >= 0 && !iszero(total)
 end
 
-const RESOLVE_IN_ROOT = 0x10
+const RESOLVE_NO_SYMLINKS, RESOLVE_IN_ROOT = 0x04, 0x10
 const OPENAT2_AVAILABLE = Ref(true)
 
 struct OpenHow
@@ -166,6 +166,14 @@ function openioinroot(root::LocalFileHandle, path::String; lock::Bool = true, mo
         return
     end
     stream(RawFD(fd), path, lock)
+end
+
+# A path with no link in it is its own real path, given that it is absolute and has no `..`
+function linkless(path::PosixPath)
+    OPENAT2_AVAILABLE[] && isabsolute(path) || return false
+    fd = openat2(LocalFilesystem(), String(path), RESOLVE_NO_SYMLINKS, O_PATH)
+    fd < 0 && (unrooted(Libc.errno()); return false)
+    closing(Returns(true), RawFD(fd))
 end
 
 const RENAME_NOREPLACE = 1
