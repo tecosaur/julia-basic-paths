@@ -88,9 +88,7 @@ function reopenfd(fd::RawFD, flags::Integer)
         @ccall close(newfd::RawFD)::Cint
     end
     flags == O_RDONLY || return (Libc.errno(ESTALE); RawFD(-1))
-    shared = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
-    @ccall gc_safe = true lseek(shared::RawFD, 0::Int64, 0::Cint)::Int64
-    shared
+    dupfd(fd)
 end
 
 function handlelink(fd::RawFD)

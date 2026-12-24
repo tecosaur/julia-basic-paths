@@ -2174,6 +2174,41 @@ end
     end
 end
 
+@testset "a stream goes on being of the file once its handle is closed" begin
+    mktempdir() do tmp
+        dir = parse(Paths.LocalFilepath, tmp)
+        write(p"$dir/other", "OTHER!")
+        for access in ((; read = true), (; read = true, write = true))
+            write(p"$dir/f", "abcdef")
+            held = handle(p"$dir/f"; access...)
+            @test read(held, String) == read(held, String) == "abcdef"
+            io = open(held; access...)
+            @test read(io, 2) == b"ab"
+            close(held)
+            reused = [handle(p"$dir/other"; read = true, write = true) for _ in 1:4] # one of which has the descriptor that `held` had
+            @test read(seekstart(io), String) == "abcdef"
+            haskey(access, :write) && write(seekstart(io), "AB")
+            close(io)
+            @test read(p"$dir/other", String) == "OTHER!" && read(p"$dir/f", String) == if haskey(access, :write) "ABcdef" else "abcdef" end
+            foreach(close, reused)
+        end
+        streamed(path) = open(handle(path; read = true); read = true) # nothing holds the handle once it returns
+        io = streamed(p"$dir/other")
+        GC.gc()
+        @test read(io, String) == "OTHER!"
+        close(io)
+        POSIX || return
+        held = handle(p"$dir/other"; read = true)
+        chmod(p"$dir/other", 0o000) # which takes nothing from a handle that has it open
+        @test read(held, String) == read(held, String) == "OTHER!"
+        close(held)
+        run(`mkfifo $dir/pipe`)
+        writer = Threads.@spawn write(p"$dir/pipe", "through")
+        @test read(handle(p"$dir/pipe"; read = true), String) == "through"
+        wait(writer)
+    end
+end
+
 @testset "a handle gives its own file another name" begin
     function relinks(dir)
         write(p"$dir/first", "one")

@@ -326,6 +326,7 @@ function duphandle(fd::WindowsRawSocket)
                                           proc::Ptr{Cvoid}, dup::Ptr{WindowsRawSocket},
                                           0::UInt32, 0::Cint, 0x2::UInt32)::Cint # DUPLICATE_SAME_ACCESS
     iszero(ok) && failed("DuplicateHandle")
+    @ccall "kernel32".SetFilePointerEx(dup[]::WindowsRawSocket, 0::Int64, C_NULL::Ptr{Int64}, 0::UInt32)::Cint # which a pipe refuses
     dup[]
 end
 
@@ -355,7 +356,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     opts = openoptions(; kwargs...)
     access = desiredaccess(opts)
     io = if hdl.flags == access && createdisposition(opts) == FILE_OPEN
-        crtio(duphandle(hdl.fd), opts.append) # shares the handle's file position, as when posix reuses the fd
+        crtio(duphandle(hdl.fd), opts.append)
     else
         crtio(reopen(hdl, access).fd, opts.append)
     end

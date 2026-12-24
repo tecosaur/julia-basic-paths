@@ -1,5 +1,6 @@
 # For FreeBSD 13 and later on 64-bit systems; run on FreeBSD 14.5 (amd64).
 const AT_FDCWD = -100
+const F_DUPFD_CLOEXEC = 17
 const AT_SYMLINK_NOFOLLOW = 0x0200
 const AT_REMOVEDIR = 0x0800
 const AT_EMPTY_PATH = 0x4000

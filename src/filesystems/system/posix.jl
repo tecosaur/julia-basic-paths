@@ -39,6 +39,14 @@ function Base.close(hdl::LocalFileHandle)
     nothing
 end
 
+# Another descriptor for what `fd` has open, at its start. The two share a position
+function dupfd(fd::RawFD)
+    copy = @ccall gc_safe = true fcntl(fd::RawFD, F_DUPFD_CLOEXEC::Cint; 0::Cint)::RawFD
+    reinterpret(Int32, copy) < 0 && failed("open", "")
+    @ccall gc_safe = true lseek(copy::RawFD, 0::Int64, 0::Cint)::Int64 # which a pipe refuses, having no positions
+    copy
+end
+
 function reopen(hdl::LocalFileHandle, flags::Integer)
     isopen(hdl) || return hdl # Downstream methods should check for open-ness
     hdl.flags == flags && return hdl
@@ -98,9 +106,8 @@ const STREAM_NAME = "<LocalFilesystem>" # spares `fdio` formatting a name from t
 function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     checkopen(hdl)
     flags = openflags(; kwargs...)
-    own = hdl.flags != flags
-    fd = if own reopen(hdl, flags).fd else hdl.fd end
-    io = fdio(STREAM_NAME, reinterpret(Int32, fd), own)
+    fd = if hdl.flags == flags dupfd(hdl.fd) else reopen(hdl, flags).fd end
+    io = fdio(STREAM_NAME, reinterpret(Int32, fd), true)
     io._dolock = lock
     io
 end

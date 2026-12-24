@@ -90,6 +90,10 @@ stat(::AbstractFileHandle)       :: AbstractStatus
 open(::AbstractFileHandle; lock) :: IO
 ```
 
+A stream that `open` gives begins at the start of the file, and goes on being of
+it once the handle is closed. Streams from a handle that was taken to `read` or
+`write` may share a position, so use one of them at a time.
+
 A handle is whatever authoritative reference the filesystem has to a resource:
 a descriptor, an object ID, a key. `handle` may verify that the resource exists,
 or leave that to be found at first use. Where a handle holds something to
