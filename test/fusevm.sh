@@ -49,6 +49,7 @@ cp /usr/bin/fusermount3 /run/bin/fusermount3
 cd "$project"
 "$julia" --project=. -e 'using Test, Paths; const P = PosixPath; include("test/fuse.jl")'
 echo "fusevm: Julia exited with \$?"
+sleep 1 # or what the kernel says of powering off can land within that line
 echo o > /proc/sysrq-trigger
 read -t 30
 GUEST
