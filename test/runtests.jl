@@ -52,8 +52,7 @@ end
 end
 
 @testset "segment-wise prefix and suffix" begin
-    @test P("/a") < P("/a/b") && P("/a/b") > P("/a") && !(P("/a") < P("/a")) && !(P("/a") > P("/a"))
-    @test !(P("/a/b") < P("/a")) && !(P("/ab") > P("/a")) && P("/a") <= P("/a") && P("/a") <= P("/a/b")
+    @test_throws MethodError P("/a") < P("/a/b") # there is no one order of paths
     @test startswith(P("/a/b"), P("/"))
     @test startswith(P("/a/b"), P("/a"))
     @test startswith(P("/"), P("/"))
@@ -2144,8 +2143,8 @@ end
 @testset "a path stays within its filesystem" begin
     a, b = Paths.root(Paths.MemoryFilesystem()), Paths.root(Paths.MemoryFilesystem())
     write(p"$a/x", "x")
-    @test startswith(p"$a/x", a) && a < p"$a/x" && endswith(p"$a/x", p"$a/x")
-    @test !startswith(p"$a/x", b) && !startswith(a, b) && !(b < p"$a/x") && !(a < b) && !(b < a) && !endswith(p"$a/x", p"$b/x")
+    @test startswith(p"$a/x", a) && endswith(p"$a/x", p"$a/x")
+    @test !startswith(p"$a/x", b) && !startswith(a, b) && !endswith(p"$a/x", p"$b/x")
     # A command, or a C function, would look for it in the local filesystem
     @test_throws "cannot see" `cat $(p"$a/x")`
     @test_throws "cannot see" `cat $(handle(p"$a/x"))`

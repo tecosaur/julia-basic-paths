@@ -294,7 +294,7 @@ function whereabouts(hdl::AbstractFileHandle, text)
 end
 
 # Whether `inner` is written as a path beneath `outer`, which is not to say that it leads there
-inside(inner::P, outer::P) where {P <: FilePath} = outer < inner
+inside(inner::P, outer::P) where {P <: FilePath} = inner != outer && startswith(inner, outer)
 inside(::Path, ::Path) = false
 
 # `x` as it is reached from a handle on its directory, which still leads to it once that directory is moved

@@ -66,7 +66,7 @@ function pathtype(::Type{P}; roots, names = ("a", "bc", "d.e", ".f", "g.h.i"), t
                 c = plain()
                 joinpath(joinpath(a, b), c) == joinpath(a, joinpath(b, c)) == joinpath(a, b, c)
             end
-            holds(a -> (b = plain(); startswith(joinpath(a, b), a) && endswith(joinpath(a, b), b) && a < joinpath(a, b)), zip(each))
+            holds(a -> (b = plain(); startswith(joinpath(a, b), a) && endswith(joinpath(a, b), b)), zip(each))
         end
         @testset "one path from another" begin
             holds([rand(Bool) ? (absolute(), absolute()) : (relative(), relative()) for _ in 1:trials]) do path, start
