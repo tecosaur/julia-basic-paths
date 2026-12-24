@@ -81,13 +81,14 @@ handlepath(fd::RawFD) = readlink(procpath(fd))
 handleaccess(fd::RawFD, mode::Integer) = accessat(fd, "", mode, AT_EMPTY_PATH)
 handlelink(fd::RawFD) = readlinkat(fd, "")
 
-function kernelcopy(from::RawFD, to::RawFD)
-    copied = 1
-    while copied > 0
+function kernelcopy(from::RawFD, to::RawFD, size::Integer)
+    copied, total = 1, 0
+    while copied > 0 && (iszero(total) || total != size)
         copied = @ccall gc_safe = true copy_file_range(from::RawFD, C_NULL::Ptr{Cvoid}, to::RawFD, C_NULL::Ptr{Cvoid},
                                         typemax(Cint)::Csize_t, 0::Cuint)::Cssize_t
+        total += copied
     end
-    iszero(copied)
+    copied >= 0
 end
 
 const SYS_OPENAT2 = 437

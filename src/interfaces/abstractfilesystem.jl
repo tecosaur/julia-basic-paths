@@ -622,8 +622,12 @@ const Path{H <: AbstractFileHandle} = AbstractResolvable{H}
 Base.arg_gen(path::Path) =
     throw(ArgumentError("Cannot pass $path to a command, which cannot see into a $(nameof(typeof(filesystem(path)))). Copy it to a local path, or pipe its contents."))
 
-Base.read(path::Path) = open(read, path)
+Base.read(path::Path) = open(contents, path)
+Base.read(path::Path, ::Type{String}) = String(read(path))
 Base.read(path::Path, ::Type{T}) where {T} = open(io -> read(io, T), path)
+
+# The whole of what `io`, which has just been opened, reads
+contents(io::IO) = read(io)
 
 for f in (:readline, :readlines, :countlines)
     @eval Base.$f(path::Path; kwargs...) = open(io -> $f(io; kwargs...), path)

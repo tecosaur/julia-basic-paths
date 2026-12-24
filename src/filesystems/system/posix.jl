@@ -15,11 +15,13 @@ end
 
 Base.cconvert(::Type{RawFD}, hdl::LocalFileHandle) = hdl.fd
 
-function openat(dirfd::RawFD, name, flags::Integer)
-    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | O_CLOEXEC)::Cint; 0::Cint)::RawFD
+function openfd(dirfd::RawFD, name, flags::Integer, mode::Integer = 0)
+    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, (flags | O_CLOEXEC)::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("open", name)
-    finalizer(close, LocalFileHandle(fd, flags, true))
+    fd
 end
+
+openat(dirfd::RawFD, name, flags::Integer) = finalizer(close, LocalFileHandle(openfd(dirfd, name, flags), flags, true))
 
 const LocalBase = Union{LocalFilesystem, LocalFileHandle}
 
@@ -113,9 +115,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
 end
 
 function openio(dirfd::RawFD, name, label::String = STREAM_NAME; lock::Bool = true, mode::Integer = 0o666, kwargs...)
-    flags = openflags(; kwargs...) | O_CLOEXEC
-    fd = @ccall gc_safe = true openat(dirfd::RawFD, name::Ptr{UInt8}, flags::Cint; mode::Cint)::RawFD
-    reinterpret(Int32, fd) < 0 && failed("open", name)
+    fd = openfd(dirfd, name, openflags(; kwargs...), mode)
     io = fdio(label, reinterpret(Int32, fd), true)
     io._dolock = lock
     io
@@ -123,19 +123,86 @@ end
 
 Base.open(base::LocalBase, path::PosixPath; kwargs...) = openio(dirfd(base), path, String(path); kwargs...)
 
+# Reading and writing, during which other threads can collect garbage, as they cannot while an `IOStream` does either
+
+const MAX_TRANSFER = 0x7ffff000 # as much as Linux reads or writes at once, where macOS refuses more
+const UNSIZED_BYTES = 4096 # to begin with for what does not tell its size
+
+# How many bytes `f(position)` read or wrote, and the position after them. What has no positions has `nothing` for one
+function transferred(f::F, operation::String, position::Union{Int, Nothing}) where {F}
+    while true
+        count = f(position)
+        count >= 0 && return Int(count), if !isnothing(position) position + Int(count) end
+        err = Libc.errno()
+        err == Libc.EINTR && continue
+        !isnothing(position) && err in (Libc.ESPIPE, Libc.ENXIO) || failed(operation, "", err)
+        position = nothing
+    end
+end
+
+readsome(fd::RawFD, dest::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
+    transferred("read", position) do at
+        if isnothing(at)
+            @ccall gc_safe = true read(fd::RawFD, dest::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t)::Cssize_t
+        else
+            @ccall gc_safe = true pread(fd::RawFD, dest::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t, at::Int64)::Cssize_t
+        end
+    end
+
+writesome(fd::RawFD, from::Ptr{UInt8}, count::Integer, position::Union{Int, Nothing}) =
+    transferred("write", position) do at
+        if isnothing(at)
+            @ccall gc_safe = true write(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t)::Cssize_t
+        else
+            @ccall gc_safe = true pwrite(fd::RawFD, from::Ptr{UInt8}, min(count, MAX_TRANSFER)::Csize_t, at::Int64)::Cssize_t
+        end
+    end
+
+# What was `held` already and then all from `position` on, to the size of the file, or else until there is no more:
+# a read that gives less than was asked for is not the last one, for a pipe or a file of `/proc`
+function readrest(fd::RawFD, position::Union{Int, Nothing}, held::AbstractVector{UInt8} = UInt8[])
+    filled = length(held)
+    size = filled + fdstat(fd).size - something(position, 0)
+    sized = size > filled
+    bytes = Base.StringVector(if sized size else filled + UNSIZED_BYTES end)
+    copyto!(bytes, held)
+    while !sized || filled < size
+        filled == length(bytes) && resize!(bytes, 2 * filled)
+        count, position = GC.@preserve bytes readsome(fd, pointer(bytes, filled + 1), length(bytes) - filled, position)
+        iszero(count) && break
+        filled += count
+    end
+    resize!(bytes, filled)
+end
+
+contents(io::IOStream) = readrest(fd(io), 0)
+Base.read(hdl::LocalFileHandle) = if isreading(hdl) GC.@preserve hdl readrest(dirfd(hdl), 0) else open(contents, hdl) end
+
+function Base.read(path::Path{LocalFileHandle})
+    withbase(path) do base, at
+        fd = GC.@preserve base openfd(dirfd(base), at, O_RDONLY)
+        try
+            readrest(fd, 0)
+        finally
+            @ccall close(fd::RawFD)::Cint
+        end
+    end
+end
+
 # Stat
 
 statinterpret(si::StatForm) =
     PosixStat(si.dev, si.ino, si.mode, si.nlink, si.uid, si.gid, si.rdev, si.size, si.blksize, si.blocks,
               muladd(si.mnsecs, 1e-9, si.msecs), muladd(si.cnsecs, 1e-9, si.csecs))
 
-function Base.stat(hdl::LocalFileHandle)
-    checkopen(hdl)
+function fdstat(fd::RawFD)
     statbuf = Ref{StatForm}()
-    err = @ccall gc_safe = true fstat(hdl.fd::Cint, statbuf::Ref{StatForm})::Int32
+    err = @ccall gc_safe = true fstat(fd::RawFD, statbuf::Ref{StatForm})::Int32
     err < 0 && failed("stat", "")
     statinterpret(statbuf[])
 end
+
+Base.stat(hdl::LocalFileHandle) = GC.@preserve hdl fdstat(dirfd(hdl))
 
 function statat(dirfd::RawFD, name, flags::Integer)
     statbuf = Ref{StatForm}()
@@ -178,6 +245,10 @@ end
 
 DirReader(fd::RawFD) = # a finalizer must not take the pool lock, so it drops its buffer instead
     finalizer(reader -> release(reader, false), DirReader(LocalFileHandle(fd, DIRECTORY_FLAGS, true), dirstream(fd), acquirebuffer(), 0, 0))
+
+# Whether the name at `offset`, which a zero ends, is `.` or `..`
+isselforparent(buf::Memory{UInt8}, offset::Int) = @inbounds buf[offset] == UInt8('.') &&
+    (iszero(buf[offset + 1]) || buf[offset + 1] == UInt8('.') && iszero(buf[offset + 2]))
 
 Base.isopen(reader::DirReader) = isopen(reader.dir)
 Base.IteratorSize(::Type{DirReader}) = Base.SizeUnknown()
@@ -235,8 +306,8 @@ function Base.iterate(reader::DirReader, ::Nothing)
         reader.pos += @inbounds buf[dent + DENT_RECLEN_OFFSET + 1] | UInt16(buf[dent + DENT_RECLEN_OFFSET + 2]) << 8
         DENT_SKIPS_UNNUMBERED && iszero(GC.@preserve buf unsafe_load(Ptr{UInt64}(pointer(buf, dent + 1)))) && continue
         nameoffset = dent + DENT_NAME_OFFSET + 1
+        isselforparent(buf, nameoffset) && continue
         name = GC.@preserve buf unsafe_string(pointer(buf, nameoffset))
-        name in (".", "..") && continue
         # the types of a directory entry are the kinds of a mode, twelve bits down, and zero where the type is not known
         return name => UInt16(@inbounds buf[dent + DENT_TYPE_OFFSET + 1]) << 12, nothing
     end
@@ -301,8 +372,9 @@ utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = checked("utime", "", han
 
 function copyfile(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath)
     open(base, path) do from
-        open(tobase, topath; write = true, create = true, truncate = true, mode = filemode(stat(from))) do to
-            kernelcopy(fd(from), fd(to)) || write(to, from) # by hand, what the kernel will not copy for these files
+        st = fdstat(fd(from))
+        open(tobase, topath; write = true, create = true, truncate = true, mode = filemode(st)) do to
+            kernelcopy(fd(from), fd(to), st.size) || write(to, from) # by hand, what the kernel will not copy for these files
         end
     end
     nothing

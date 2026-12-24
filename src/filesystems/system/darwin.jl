@@ -101,7 +101,7 @@ handleaccess(fd::RawFD, mode::Integer) = accessat(RawFD(AT_FDCWD), handlepath(fd
 
 const COPYFILE_DATA = 0x00000008
 
-kernelcopy(from::RawFD, to::RawFD) =
+kernelcopy(from::RawFD, to::RawFD, ::Integer) =
     iszero(@ccall gc_safe = true fcopyfile(from::RawFD, to::RawFD, C_NULL::Ptr{Cvoid}, COPYFILE_DATA::UInt32)::Cint)
 
 const RENAME_EXCL = 0x00000004

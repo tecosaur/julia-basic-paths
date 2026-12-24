@@ -190,9 +190,10 @@ on its directory, where it is still found when it lies within `dst`. A `dst`
 that cannot be moved aside is removed beforehand.
 """
 function replacing(place, operation::String, src::Path, dst::Path, force::Bool)
-    ispath(lstat(dst)) || return place(src)
+    there = lstat(dst)
+    ispath(there) || return place(src)
     force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
-    sameentry(stat(src), src, stat(dst), dst) && throw(ArgumentError("Cannot $operation $src onto itself."))
+    sameentry(stat(src), src, if islink(there) stat(dst) else there end, dst) && throw(ArgumentError("Cannot $operation $src onto itself."))
     suffix = string('.', rand(UInt32), ".replaced")
     aside(path) = typeof(path)(string(path, suffix))
     anchored(src) do held

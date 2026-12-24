@@ -52,3 +52,30 @@
         foreach(close, (hdl, link, dir))
     end
 end
+
+@testset "reading the whole of a file on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, d)
+        file = joinpath(dir, P("file"))
+        for size in (0, 1, 4095, 4096, 4097, 100_000)
+            bytes = rand(UInt8, size)
+            write(file, bytes)
+            @test read(file) == bytes && codeunits(read(file, String)) == bytes
+            @test read(handle(file)) == read(handle(file; read = true)) == bytes
+        end
+        held = handle(file; read = true)
+        @test read(held) == read(held) && length(read(held)) == 100_000
+        @test_throws Exception read(dir)
+        dotted = [".a", "..", "...", "..b", "."]
+        mkdir(joinpath(dir, P("dots")))
+        foreach(name -> name in (".", "..") || touch(joinpath(dir, P("dots"), P(name))), dotted)
+        @test readdir(joinpath(dir, P("dots"))) == ["...", "..b", ".a"]
+        # Files of `/proc` have no size, and give less than is asked for before they end
+        Sys.islinux() && @test count(==(0x0a), read(p"/proc/cpuinfo")) == countlines("/proc/cpuinfo")
+        fifo = joinpath(d, "fifo")
+        run(`mkfifo $fifo`)
+        sender = run(pipeline(`sh -c "echo one; sleep 0.1; echo two"`; stdout = `sh -c "cat > $fifo"`); wait = false)
+        @test read(parse(Paths.LocalFilepath, fifo), String) == "one\ntwo\n"
+        wait(sender)
+    end
+end
