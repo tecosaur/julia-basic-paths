@@ -26,6 +26,7 @@ include("genericpath.jl")
 include("platformpaths.jl")
 include("filepath.jl")
 include("entry.jl")
+include("walk.jl")
 
 include("filesystems/system/local.jl")
 include("filesystems/memory.jl")
