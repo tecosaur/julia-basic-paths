@@ -170,6 +170,7 @@ function Base.mv(src::Path, dst::Path; force::Bool = false)
         err isa Union{SystemError, FilesystemError} || rethrow()
         across = errorcode(err) in UNMOVABLE
         across || ispath(lstat(dst)) || rethrow()
+        across || force || throw(occupied("move", src, dst))
         replacing("move", src, dst, force) do from
             across || return Base.rename(from, dst)
             withbases(copytree, from, dst, false)
@@ -182,7 +183,9 @@ end
 """
     replacing(place, operation::String, src::Path, dst::Path, force::Bool)
 
-Have `place(src)` put something at `dst`, in place of what is there if `force`.
+Have `place(src)` put something new at `dst`, in place of what is there if
+`force`. Otherwise it is for `place` to find that there is something, as it
+might appear after a look.
 
 What is there is moved aside first, removed once `place` has returned, and
 moved back should it throw. `src` is passed on as it is reached from a handle
@@ -190,9 +193,16 @@ on its directory, where it is still found when it lies within `dst`. A `dst`
 that cannot be moved aside is removed beforehand.
 """
 function replacing(place, operation::String, src::Path, dst::Path, force::Bool)
+    if !force
+        try
+            return place(src)
+        catch err
+            err isa ExistingPath && throw(occupied(operation, src, dst))
+            rethrow()
+        end
+    end
     there = lstat(dst)
     ispath(there) || return place(src)
-    force || throw(ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it."))
     sameentry(stat(src), src, if islink(there) stat(dst) else there end, dst) && throw(ArgumentError("Cannot $operation $src onto itself."))
     suffix = string('.', rand(UInt32), ".replaced")
     aside(path) = typeof(path)(string(path, suffix))
@@ -214,6 +224,9 @@ function replacing(place, operation::String, src::Path, dst::Path, force::Bool)
         withbase((base, path) -> removetree(base, aside(path)), dst)
     end
 end
+
+occupied(operation::String, src::Path, dst::Path) =
+    ArgumentError("Cannot $operation $src to $dst, which exists. Pass `force = true` to replace it.")
 
 # Without inodes every entry reports zero, and those of two filesystems can be numbered alike
 sameentry(a::AbstractStatus, base, b::AbstractStatus, tobase) = filesystem(base) === filesystem(tobase) && samefile(a, b)

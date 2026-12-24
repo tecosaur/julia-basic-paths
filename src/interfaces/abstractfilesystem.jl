@@ -576,9 +576,10 @@ Base.truncate(hdl::AbstractFileHandle, size::Integer) =
 """
     copyfile(base, path, tobase, topath)
 
-Copy the content of the file at `path` from `base` to `topath` from `tobase`,
-creating that file or replacing its content. A symbolic link at either end is
-followed.
+Copy the content of the file at `path` from `base` to a new file at `topath`
+from `tobase`. A symbolic link at `path` is followed. Throws `ExistingPath` if
+there is anything at `topath`, a symbolic link included, which has to be found in
+making the file and not by looking first.
 
 The two ends may lie in different filesystems. A filesystem implements this for
 both ends within itself when it has a cheaper way to copy than through `open`,
@@ -590,7 +591,7 @@ which is the default.
 function copyfile(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath)
     mode = filemode(stat(base, path)) & 0o777
     open(base, path) do from
-        open(to -> write(to, from), tobase, topath; write = true, create = true, truncate = true, mode)
+        open(to -> write(to, from), tobase, topath; write = true, create = true, exclusive = true, mode)
     end
     nothing
 end

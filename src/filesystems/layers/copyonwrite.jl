@@ -82,7 +82,7 @@ beneath(fs::CopyOnWriteFilesystem, reached::Reached) = BASE in reached.above && 
 # Writing
 
 function Base.open(fs::CopyOnWriteFilesystem, path::PlainPath; exclusive::Bool = false, kwargs...)
-    opts, reached = openoptions(; kwargs...), canonical(fs, path, true)
+    opts, reached = openoptions(; kwargs...), canonical(fs, path, !exclusive)
     if !modifies(opts)
         ispath(reached.st) || failed("open", path, Libc.ENOENT)
         return member((held, at) -> open(held, at; kwargs...), fs, reached.holder, reached.path)

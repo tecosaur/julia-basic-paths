@@ -375,7 +375,7 @@ utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = checked("utime", "", han
 function copyfile(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath)
     open(base, path) do from
         st = fdstat(fd(from))
-        open(tobase, topath; write = true, create = true, truncate = true, mode = filemode(st)) do to
+        open(tobase, topath; write = true, create = true, exclusive = true, mode = filemode(st)) do to
             kernelcopy(fd(from), fd(to), st.size) || write(to, from) # by hand, what the kernel will not copy for these files
         end
     end

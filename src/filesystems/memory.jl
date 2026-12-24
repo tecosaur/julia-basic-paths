@@ -402,7 +402,7 @@ Base.open(hdl::MemoryFileHandle; kwargs...) = (checkopen(hdl); openio(hdl.fs, hd
 function Base.open(base::MemoryBase, path::PosixPath; mode::Integer = 0o664, exclusive::Bool = false, kwargs...)
     (fs, start), opts = origin(base, path), openoptions(; kwargs...)
     @lock fs.lock begin
-        found = reach(fs, start, path)
+        found = reach(fs, start, path, !exclusive)
         isnothing(found) || !exclusive || failed("open", path, Libc.EEXIST)
         isnothing(found) || return openio(fs, found, opts)
         opts.create || failed("open", path, Libc.ENOENT)

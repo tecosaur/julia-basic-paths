@@ -246,6 +246,13 @@ function writing(root)
             cp(at("a/new"), at("copied")); cp(at("a"), at("tree"))
             @test read(at("copied"), String) == "23" && isfile(at("a/new")) && read(at("tree/b/c/leaf"), String) == "leaf" && isdir(at("a/b/c"))
             @test thrown(() -> cp(at("a/new"), at("copied"))) isa Exception && read(at("copied"), String) == "23"
+            @test thrown(() -> Paths.withbases(Paths.copyfile, at("a/touched"), at("copied"))) isa ExistingPath && read(at("copied"), String) == "23"
+            if isnothing(thrown(() -> symlink(parse(Paths.pathtype(root), "nowhere"), at("dangling")))) # a link is something, wherever it leads
+                @test thrown(() -> cp(at("a/new"), at("dangling"))) isa ArgumentError
+                @test thrown(() -> open(at("dangling"); write = true, exclusive = true)) isa ExistingPath
+                @test islink(lstat(at("dangling"))) && !ispath(lstat(at("nowhere")))
+                rm(at("dangling"))
+            end
             cp(at("a/touched"), at("copied"); force = true)
             @test filesize(at("copied")) == 0
             mv(at("copied"), at("moved")); mv(at("tree"), at("grove"))

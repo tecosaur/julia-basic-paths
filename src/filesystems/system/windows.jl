@@ -651,7 +651,7 @@ Base.hardlink(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::Win
     opened(fd -> GC.@preserve tobase setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
 
 function copyfile(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath)
-    ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 0::Cint)::Cint
+    ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 1::Cint)::Cint # which fails where there is something already
     iszero(ok) && failed("CopyFileW")
     nothing
 end
