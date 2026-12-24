@@ -451,32 +451,21 @@ function utime end
 
 # Each operation, for a filesystem with no method of its own for it
 
-handle(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(handle, base, path; kwargs...)
-children(base::FilesystemBase, path::AbstractPath) = forward(children, base, path)
-linktext(base::FilesystemBase, path::AbstractPath) = forward(linktext, base, path)
-Base.stat(base::FilesystemBase, path::AbstractPath) = forward(stat, base, path)
-Base.lstat(base::FilesystemBase, path::AbstractPath) = forward(lstat, base, path)
-Base.open(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(open, base, path; kwargs...)
-Base.isreadable(base::FilesystemBase, path::AbstractPath) = forward(isreadable, base, path)
-Base.iswritable(base::FilesystemBase, path::AbstractPath) = forward(iswritable, base, path)
-Base.isexecutable(base::FilesystemBase, path::AbstractPath) = forward(isexecutable, base, path)
-Base.mkdir(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(mkdir, base, path; kwargs...)
-Base.touch(base::FilesystemBase, path::AbstractPath) = forward(touch, base, path)
-Base.rm(base::FilesystemBase, path::AbstractPath; kwargs...) = forward(rm, base, path; kwargs...)
+for f in (:handle, :children, :linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable),
+          :(Base.mkdir), :(Base.touch), :(Base.rm))
+    @eval $f(base::FilesystemBase, path::AbstractPath; kwargs...) = forward($f, base, path; kwargs...)
+end
+
+for f in (:linktext, :(Base.stat), :(Base.lstat), :(Base.open), :(Base.isreadable), :(Base.iswritable), :(Base.isexecutable))
+    @eval $f(hdl::AbstractFileHandle; kwargs...) = forward($f, hdl; kwargs...)
+end
+
 Base.symlink(base::FilesystemBase, path::AbstractPath, text::String) = forward(symlink, base, path, text)
 Base.chmod(base::FilesystemBase, path::AbstractPath, mode::Integer) = forward(chmod, base, path, mode)
-Base.chown(base::FilesystemBase, path::AbstractPath, owner::Integer, group::Integer) = forward(chown, base, path, owner, group)
-utime(base::FilesystemBase, path::AbstractPath, atime::Real, mtime::Real) = forward(utime, base, path, atime, mtime)
-
-linktext(hdl::AbstractFileHandle) = forward(linktext, hdl)
-Base.stat(hdl::AbstractFileHandle) = forward(stat, hdl)
-Base.lstat(hdl::AbstractFileHandle) = forward(lstat, hdl)
-Base.open(hdl::AbstractFileHandle; kwargs...) = forward(open, hdl; kwargs...)
-Base.isreadable(hdl::AbstractFileHandle) = forward(isreadable, hdl)
-Base.iswritable(hdl::AbstractFileHandle) = forward(iswritable, hdl)
-Base.isexecutable(hdl::AbstractFileHandle) = forward(isexecutable, hdl)
 Base.chmod(hdl::AbstractFileHandle, mode::Integer) = forward(chmod, hdl, mode)
+Base.chown(base::FilesystemBase, path::AbstractPath, owner::Integer, group::Integer) = forward(chown, base, path, owner, group)
 Base.chown(hdl::AbstractFileHandle, owner::Integer, group::Integer) = forward(chown, hdl, owner, group)
+utime(base::FilesystemBase, path::AbstractPath, atime::Real, mtime::Real) = forward(utime, base, path, atime, mtime)
 utime(hdl::AbstractFileHandle, atime::Real, mtime::Real) = forward(utime, hdl, atime, mtime)
 
 Base.rename(base::FilesystemBase, path::AbstractPath, tobase::FilesystemBase, topath::AbstractPath; kwargs...) =
