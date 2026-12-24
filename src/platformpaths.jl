@@ -186,6 +186,21 @@ is where it was written.
     if isempty(prefix) nothing else parse(P, prefix) end, Names{P}(text, ncodeunits(prefix) + 1)
 end
 
+# Whether `path` is seen at a glance to be as `parsepath` would leave it, as most are, and valid. It may be so where this is `false`
+istidy(::Type{<:PlainPath}, ::String) = false
+function istidy(::Type{PosixPath}, path::String)
+    bytes, n, slash, dot = codeunits(path), ncodeunits(path), UInt8('/'), UInt8('.')
+    n > 2 || return false
+    @inbounds begin
+        untidy = iszero(bytes[1]) | iszero(bytes[2]) | (bytes[1] == dot) | (bytes[1] == slash) & (bytes[2] == slash) | (bytes[n] == slash) | (bytes[n] == dot)
+        for i in 3:n # with no early exit, and nothing kept from one to the next, many are compared at once
+            untidy |= iszero(bytes[i]) | (bytes[i - 1] == slash) & (bytes[i] == slash) |
+                      (bytes[i - 2] == slash) & (bytes[i - 1] == dot) & ((bytes[i] == slash) | (bytes[i] == dot))
+        end
+    end
+    !untidy
+end
+
 """
     parsepath(::Type{P<:PlainPath}, path::String, rootlen::Int) -> GenericPlainPath{P}
 
@@ -203,6 +218,7 @@ function parsepath(::Type{P}, path::String, rootlen::Int) where {P <: PlainPath}
     here, up, sepbytes = pseudoself(P), pseudoparent(P), map(UInt8, separators(P))
     sep = first(sepbytes)
     rootsep = if iszero(rootlen) 0 else rootlen + (codeunit(path, rootlen) ∉ sepbytes) end
+    istidy(P, path) && return GenericPlainPath{P}(path, rootsep)
     function materialise(n::Int)
         buf = Base._string_n(ncodeunits(path))
         GC.@preserve buf for i in 1:n

@@ -1639,6 +1639,15 @@ end
     end
 end
 
+@testset "a tidy path is one that parsing leaves as it is" begin
+    texts = filter(text -> Paths.istidy(P, text), [String(rand(b"a./b\0", rand(0:9))) for _ in 1:20_000])
+    @test length(texts) > 1000 && all(texts) do text
+        parts = split(chopprefix(text, "/"), '/')
+        !('\0' in text) && all(part -> part ∉ ("", ".", ".."), parts) && String(P(text)) === text && isabsolute(P(text)) == startswith(text, '/')
+    end
+    @test Paths.istidy(P, "/usr/lib/.config/x..y/z.jl") && Paths.istidy(P, "a/b") && !any(text -> Paths.istidy(P, text), ("", "/", ".", "a/", "//a", "../a", "a/./b", "./a"))
+end
+
 @testset "reading a file by its lines" begin
     mem = Paths.root(Paths.MemoryFilesystem())
     write(p"$mem/poem", "to be\nor not\n")
