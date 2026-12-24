@@ -619,7 +619,7 @@ function destination(tobase::LocalFileBase, topath::WindowsPath, replace::Bool)
 end
 
 Base.rename(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath; replace::Bool = true) =
-    opened(fd -> GC.@preserve tobase setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace)), base, path, DELETE)
+    opened(fd -> GC.@preserve(tobase, setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace))), base, path, DELETE)
 
 # Metadata
 
@@ -691,7 +691,7 @@ function Base.symlink(base::LocalFileBase, path::WindowsPath, text::String)
 end
 
 Base.hardlink(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath) =
-    opened(fd -> GC.@preserve tobase setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
+    opened(fd -> GC.@preserve(tobase, setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false))), base, path, FILE_READ_ATTRIBUTES)
 
 function copyfile(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath)
     ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 1::Cint)::Cint # which fails where there is something already
