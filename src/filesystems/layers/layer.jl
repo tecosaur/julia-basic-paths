@@ -18,6 +18,8 @@ does the same with many operations can define [`genericop`](@ref) for them all.
 
 What is made of other operations is made of the layer's own, and not passed on:
 a layer with its own `rm` has that called for all that `removetree` removes.
+Nor is `close`, as other layers may be over the same filesystem: a layer closes
+only what it opened itself.
 
 # Examples
 
@@ -84,5 +86,3 @@ function Base.show(io::IO, hdl::LayerHandle)
     show(io, hdl.handle)
     print(io, ')')
 end
-
-Base.close(layer::PassthroughFilesystem) = close(inner(layer))

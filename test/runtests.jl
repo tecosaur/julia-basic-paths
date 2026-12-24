@@ -1857,7 +1857,10 @@ Base.rm(base::Paths.LayerBase{<:PlainRemovals}, path::Paths.AbstractPath) = rm(P
         close(fs)
         @test !isopen(io)
     end
+    # A layer closes what it opened, and not what it was given
     jail = Paths.JailedFilesystem(p"$mem/jail")
+    foreach(close, (Paths.ReadOnlyFilesystem(jail), Paths.JailedFilesystem(Paths.root(jail)), Paths.MergedFilesystem(jail, Paths.MemoryFilesystem())))
+    @test isopen(jail.root)
     close(jail)
     @test !isopen(jail.root)
 end

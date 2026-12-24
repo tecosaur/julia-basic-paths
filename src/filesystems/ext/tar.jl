@@ -37,6 +37,8 @@ const TarFilesystem{I} = MergedFilesystem{PosixPath, Tuple{TarArchive{I}}}
 
 TarFilesystem(io::IO) = MergedFilesystem(TarArchive(io))
 
+Base.close(fs::TarFilesystem) = close(only(members(fs)))
+
 Base.isreadonly(::TarArchive) = true
 
 Base.show(io::IO, archive::TarArchive) = print(io, "TarArchive(", length(archive.members), " members)")

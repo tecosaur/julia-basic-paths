@@ -230,5 +230,3 @@ function Base.open(fs::UnionFilesystem, path::PlainPath; kwargs...)
     reached = locate(fs, path)
     member((held, at) -> open(held, at; kwargs...), fs, reached.holder, reached.path)
 end
-
-Base.close(fs::UnionFilesystem) = (map(close, members(fs)); nothing)
