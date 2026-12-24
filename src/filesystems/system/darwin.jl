@@ -106,7 +106,7 @@ kernelcopy(from::RawFD, to::RawFD, ::Integer) =
 
 const RENAME_EXCL = 0x00000004
 
-renamenew(from::LocalBase, path::String, to::LocalBase, topath::String) =
+renamenew(from::LocalFileBase, path::String, to::LocalFileBase, topath::String) =
     @ccall gc_safe = true renameatx_np(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_EXCL::Cuint)::Cint
 
 handlechmod(fd::LocalFileHandle, mode::Integer) = @ccall gc_safe = true fchmod(fd::RawFD, mode::Cuint)::Cint

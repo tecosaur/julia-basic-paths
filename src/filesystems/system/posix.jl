@@ -15,7 +15,7 @@ end
 
 Base.cconvert(::Type{RawFD}, ::LocalFilesystem) = RawFD(AT_FDCWD)
 
-function openfd(base::LocalBase, name, flags::Integer, mode::Integer = 0)
+function openfd(base::LocalFileBase, name, flags::Integer, mode::Integer = 0)
     fd = @ccall gc_safe = true openat(base::RawFD, name::Ptr{UInt8}, (flags | O_CLOEXEC)::Cint; mode::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("open", name)
     fd
@@ -24,7 +24,7 @@ end
 accessflags(read::Bool, write::Bool) =
     if read && write O_RDWR elseif write O_WRONLY elseif read O_RDONLY else O_PATH end
 
-function handle(base::LocalBase, path::PosixPath; read::Bool = false, write::Bool = false, follow::Bool = true)
+function handle(base::LocalFileBase, path::PosixPath; read::Bool = false, write::Bool = false, follow::Bool = true)
     flags = accessflags(read, write) | if follow 0 else O_LINK end
     finalizer(close, LocalFileHandle(openfd(base, path, flags), flags, true))
 end
@@ -109,7 +109,7 @@ function Base.open(hdl::LocalFileHandle; lock::Bool = true, kwargs...)
     stream(if hdl.flags == flags dupfd(hdl) else reopen(hdl, flags).fd end, "<LocalFilesystem>", lock)
 end
 
-Base.open(base::LocalBase, path::PosixPath; lock::Bool = true, mode::Integer = 0o666, kwargs...) =
+Base.open(base::LocalFileBase, path::PosixPath; lock::Bool = true, mode::Integer = 0o666, kwargs...) =
     stream(openfd(base, path, openflags(; kwargs...), mode), String(path), lock)
 
 # Reading and writing, during which other threads can collect garbage, as they cannot while an `IOStream` does either
@@ -227,7 +227,7 @@ end
 
 Base.stat(hdl::LocalFileHandle) = fdstat(hdl)
 
-function statat(base::LocalBase, name, flags::Integer)
+function statat(base::LocalFileBase, name, flags::Integer)
     statbuf = Ref{StatForm}()
     err = @ccall gc_safe = true fstatat(base::RawFD, name::Ptr{UInt8}, statbuf::Ref{StatForm}, flags::Cint)::Int32
     err < 0 || return statinterpret(statbuf[])
@@ -235,7 +235,7 @@ function statat(base::LocalBase, name, flags::Integer)
     absent()
 end
 
-Base.stat(base::LocalBase, path::PosixPath) = statat(base, path, 0)
+Base.stat(base::LocalFileBase, path::PosixPath) = statat(base, path, 0)
 
 # Directory iterator
 
@@ -295,14 +295,14 @@ function release(dir::LocalFileHandle, stream::DirStream)
     closestream(stream) < 0 && failed("close", "")
 end
 
-function opendir(from::LocalBase, name, flags::Integer = 0)
+function opendir(from::LocalFileBase, name, flags::Integer = 0)
     fd = @ccall gc_safe = true openat(from::RawFD, name::Ptr{UInt8}, (DIRECTORY_FLAGS | flags)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) >= 0 && return DirReader(fd)
     Libc.errno() in (Libc.ENOTDIR, Libc.ELOOP) || failed("list", name)
     nothing
 end
 
-function children(base::LocalBase, path::PosixPath)
+function children(base::LocalFileBase, path::PosixPath)
     reader = opendir(base, path)
     isnothing(reader) && return
     reader.dir => reader
@@ -348,14 +348,14 @@ checked(operation::String, name, ret::Cint) = (ret < 0 && failed(operation, name
 
 Base.cd(dir::LocalFileHandle) = checked("cd", "", @ccall fchdir(dir::RawFD)::Cint)
 
-mkdirat(base::LocalBase, path::PosixPath, mode::Integer) = @ccall gc_safe = true mkdirat(base::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint
+mkdirat(base::LocalFileBase, path::PosixPath, mode::Integer) = @ccall gc_safe = true mkdirat(base::RawFD, path::Ptr{UInt8}, mode::Cuint)::Cint
 
-Base.mkdir(base::LocalBase, path::PosixPath; mode::Integer = 0o777) = checked("mkdir", path, mkdirat(base, path, mode))
+Base.mkdir(base::LocalFileBase, path::PosixPath; mode::Integer = 0o777) = checked("mkdir", path, mkdirat(base, path, mode))
 
-Base.mkpath(base::LocalBase, path::PosixPath; mode::Integer = 0o777) = isdir(stat(base, path)) || mkmissing(base, path, mode)
+Base.mkpath(base::LocalFileBase, path::PosixPath; mode::Integer = 0o777) = isdir(stat(base, path)) || mkmissing(base, path, mode)
 
 # Only when a directory cannot be made for want of the one above is that looked to
-function mkmissing(base::LocalBase, path::PosixPath, mode::Integer)
+function mkmissing(base::LocalFileBase, path::PosixPath, mode::Integer)
     made, above = mkdirat(base, path, mode), parent(path)
     if made < 0 && Libc.errno() == Libc.ENOENT && !isnothing(above)
         mkmissing(base, above, mode)
@@ -365,17 +365,17 @@ function mkmissing(base::LocalBase, path::PosixPath, mode::Integer)
     made == 0 || err == Libc.EEXIST && isdir(stat(base, path)) || failed("mkpath", path, err)
 end
 
-function Base.touch(base::LocalBase, path::PosixPath)
+function Base.touch(base::LocalFileBase, path::PosixPath)
     iszero(@ccall gc_safe = true utimensat(base::RawFD, path::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::Cint)::Cint) && return
     Libc.errno() == Libc.ENOENT || failed("touch", path)
     closing(Returns(nothing), openfd(base, path, O_WRONLY | O_CREAT, 0o666))
 end
 
-Base.rm(base::LocalBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
-removetree(base::LocalBase, path::PosixPath) = removeat(base, path, true)
+Base.rm(base::LocalFileBase, path::PosixPath; recursive::Bool = false) = removeat(base, path, recursive)
+removetree(base::LocalFileBase, path::PosixPath) = removeat(base, path, true)
 
 # With the `kind` that a listing told, as the type bits of a mode, or zero where that is not known
-function removeat(dir::LocalBase, name, recursive::Bool, kind::Integer = 0)
+function removeat(dir::LocalFileBase, name, recursive::Bool, kind::Integer = 0)
     if kind != S_IFDIR
         iszero(@ccall gc_safe = true unlinkat(dir::RawFD, name::Ptr{UInt8}, 0::Cint)::Cint) && return
         Libc.errno() in (Libc.EISDIR, Libc.EPERM) || failed("rm", name) # a directory, which `unlink` refuses
@@ -390,7 +390,7 @@ function removeat(dir::LocalBase, name, recursive::Bool, kind::Integer = 0)
     checked("rm", name, @ccall gc_safe = true unlinkat(dir::RawFD, name::Ptr{UInt8}, AT_REMOVEDIR::Cint)::Cint)
 end
 
-function Base.rename(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath; replace::Bool = true)
+function Base.rename(base::LocalFileBase, path::PosixPath, tobase::LocalFileBase, topath::PosixPath; replace::Bool = true)
     checked("rename", path, if replace
         @ccall gc_safe = true renameat(base::RawFD, path::Ptr{UInt8}, tobase::RawFD, topath::Ptr{UInt8})::Cint
     else
@@ -403,18 +403,18 @@ end
 timespecs(atime::Real, mtime::Real) =
     Ref((floor(Clong, atime), round(Clong, mod(atime, 1) * 1e9), floor(Clong, mtime), round(Clong, mod(mtime, 1) * 1e9)))
 
-Base.chmod(base::LocalBase, path::PosixPath, mode::Integer) =
+Base.chmod(base::LocalFileBase, path::PosixPath, mode::Integer) =
     checked("chmod", path, @ccall gc_safe = true fchmodat(base::RawFD, path::Ptr{UInt8}, mode::Cuint, 0::Cint)::Cint)
-Base.chown(base::LocalBase, path::PosixPath, owner::Integer, group::Integer) =
+Base.chown(base::LocalFileBase, path::PosixPath, owner::Integer, group::Integer) =
     checked("chown", path, @ccall gc_safe = true fchownat(base::RawFD, path::Ptr{UInt8}, (owner % Cuint)::Cuint, (group % Cuint)::Cuint, 0::Cint)::Cint)
-utime(base::LocalBase, path::PosixPath, atime::Real, mtime::Real) =
+utime(base::LocalFileBase, path::PosixPath, atime::Real, mtime::Real) =
     checked("utime", path, @ccall gc_safe = true utimensat(base::RawFD, path::Ptr{UInt8}, timespecs(atime, mtime)::Ref{NTuple{4, Clong}}, 0::Cint)::Cint)
 
 Base.chmod(hdl::LocalFileHandle, mode::Integer) = checked("chmod", "", handlechmod(hdl, mode))
 Base.chown(hdl::LocalFileHandle, owner::Integer, group::Integer) = checked("chown", "", handlechown(hdl, owner % Cuint, group % Cuint))
 utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = checked("utime", "", handleutime(hdl, timespecs(atime, mtime)))
 
-function copyfile(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath)
+function copyfile(base::LocalFileBase, path::PosixPath, tobase::LocalFileBase, topath::PosixPath)
     closing(openfd(base, path, O_RDONLY)) do from
         st = fdstat(from)
         closing(openfd(tobase, topath, O_WRONLY | O_CREAT | O_EXCL, filemode(st) & 0o7777)) do to
@@ -436,16 +436,16 @@ end
 
 # Links
 
-Base.lstat(base::LocalBase, path::PosixPath) = statat(base, path, AT_SYMLINK_NOFOLLOW)
+Base.lstat(base::LocalFileBase, path::PosixPath) = statat(base, path, AT_SYMLINK_NOFOLLOW)
 
-Base.symlink(base::LocalBase, path::PosixPath, text::String) =
+Base.symlink(base::LocalFileBase, path::PosixPath, text::String) =
     checked("symlink", path, @ccall gc_safe = true symlinkat(text::Cstring, base::RawFD, path::Ptr{UInt8})::Cint)
 
-linktext(base::LocalBase, path::PosixPath) = readlinkat(base, path)
+linktext(base::LocalFileBase, path::PosixPath) = readlinkat(base, path)
 linktext(hdl::LocalFileHandle) = handlelink(hdl)
 
 # The kernel resolves the text, and tells where that led
-function Base.realpath(base::LocalBase, text::AbstractString)
+function Base.realpath(base::LocalFileBase, text::AbstractString)
     fd = @ccall gc_safe = true openat(base::RawFD, text::Cstring, (O_PATH | O_CLOEXEC)::Cint; 0::Cint)::RawFD
     reinterpret(Int32, fd) < 0 && failed("realpath", text)
     hdl = LocalFileHandle(fd, O_PATH, true)
@@ -456,7 +456,7 @@ function Base.realpath(base::LocalBase, text::AbstractString)
     end
 end
 
-function readlinkat(base::LocalBase, name)
+function readlinkat(base::LocalFileBase, name)
     target = Vector{UInt8}(undef, 256)
     while true
         n = @ccall gc_safe = true readlinkat(base::RawFD, name::Ptr{UInt8}, target::Ptr{UInt8}, length(target)::Csize_t)::Cssize_t
@@ -466,12 +466,12 @@ function readlinkat(base::LocalBase, name)
     end
 end
 
-Base.hardlink(base::LocalBase, path::PosixPath, tobase::LocalBase, topath::PosixPath) =
+Base.hardlink(base::LocalFileBase, path::PosixPath, tobase::LocalFileBase, topath::PosixPath) =
     checked("hardlink", path, @ccall gc_safe = true linkat(base::RawFD, path::Ptr{UInt8}, tobase::RawFD, topath::Ptr{UInt8}, 0::Cint)::Cint)
 
 # From the descriptor itself, which before Linux 6.10 needs privilege and is otherwise `ENOENT`: then through `/proc`
 @static if Sys.islinux()
-    function Base.hardlink(hdl::LocalFileHandle, tobase::LocalBase, topath::PosixPath)
+    function Base.hardlink(hdl::LocalFileHandle, tobase::LocalFileBase, topath::PosixPath)
         direct = @ccall gc_safe = true linkat(hdl::RawFD, ""::Cstring, tobase::RawFD, topath::Ptr{UInt8}, AT_EMPTY_PATH::Cint)::Cint
         (direct == 0 || Libc.errno() != Libc.ENOENT) && return checked("hardlink", topath, direct)
         checked("hardlink", topath, GC.@preserve hdl @ccall gc_safe = true linkat(AT_FDCWD::Cint, procpath(hdl)::Cstring, tobase::RawFD, topath::Ptr{UInt8}, AT_SYMLINK_FOLLOW::Cint)::Cint)
@@ -480,7 +480,7 @@ end
 
 # Extra methods: filesystem details
 
-function accessat(base::LocalBase, name, mode::Integer, flags::Integer)
+function accessat(base::LocalFileBase, name, mode::Integer, flags::Integer)
     ret = @ccall gc_safe = true faccessat(base::RawFD, name::Ptr{UInt8}, mode::Cint, flags::Cint)::Int32
     ret ∉ (0, -1) && failed("access", name)
     iszero(ret)
@@ -488,5 +488,5 @@ end
 
 for (f, mode) in ((:isreadable, 0x04), (:iswritable, 0x02), (:isexecutable, 0x01))
     @eval Base.$f(hdl::LocalFileHandle) = handleaccess(hdl, $mode)
-    @eval Base.$f(base::LocalBase, path::PosixPath) = accessat(base, path, $mode, 0)
+    @eval Base.$f(base::LocalFileBase, path::PosixPath) = accessat(base, path, $mode, 0)
 end

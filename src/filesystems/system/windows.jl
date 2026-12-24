@@ -215,7 +215,7 @@ analogue of posix `O_PATH`), to what a symbolic link or junction leads to. With
 `follow = false` it is to the link itself, which can be neither read nor
 written: that is `ELOOP`, as on posix.
 """
-function handle(base::LocalBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true)
+function handle(base::LocalFileBase, path::WindowsPath; read::Bool = false, write::Bool = false, follow::Bool = true)
     readable = if follow || !(read || write) 0x00000000 else FILE_READ_ATTRIBUTES end # to see whether it is a link
     hdl = openat(target(base, path)..., access(read, write) | readable, follow)
     (iszero(readable) || !islink(hdl)) && return hdl
@@ -372,7 +372,7 @@ function openio(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16};
     io
 end
 
-Base.open(base::LocalBase, path::WindowsPath; kwargs...) = openio(target(base, path)...; kwargs...)
+Base.open(base::LocalFileBase, path::WindowsPath; kwargs...) = openio(target(base, path)...; kwargs...)
 
 # Directory iterator
 
@@ -422,7 +422,7 @@ Base.close(reader::DirReader) = close(reader.dir)
 donewith(reader::DirReader) = close(reader)
 
 # An empty name relative to a handle reopens the pinned directory itself (verified; rejected for file objects)
-function children(base::LocalBase, path::WindowsPath)
+function children(base::LocalFileBase, path::WindowsPath)
     reader = DirReader(ntopen(target(base, path)..., DIRECTORY_ACCESS, FILE_OPEN, DIRECTORY_OPTIONS))
     reader.dir => reader
 end
@@ -497,8 +497,8 @@ function statat(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16},
     end
 end
 
-Base.stat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., true)
-Base.lstat(base::LocalBase, path::WindowsPath) = statat(target(base, path)..., false)
+Base.stat(base::LocalFileBase, path::WindowsPath) = statat(target(base, path)..., true)
+Base.lstat(base::LocalFileBase, path::WindowsPath) = statat(target(base, path)..., false)
 
 # Extra methods: filesystem details
 #
@@ -515,7 +515,7 @@ function canopen(root::Union{Ptr{Cvoid}, LocalFileHandle}, wname::Vector{UInt16}
 end
 
 for (f, desired) in ((:isreadable, GENERIC_READ), (:iswritable, GENERIC_WRITE), (:isexecutable, GENERIC_EXECUTE))
-    @eval Base.$f(base::LocalBase, path::WindowsPath) = canopen(target(base, path)..., $desired)
+    @eval Base.$f(base::LocalFileBase, path::WindowsPath) = canopen(target(base, path)..., $desired)
     @eval Base.$f(hdl::LocalFileHandle) = $f(LocalFilesystem(), WindowsPath(finalpath(hdl)))
 end
 
@@ -531,7 +531,7 @@ const FILE_ATTRIBUTE_NORMAL = 0x00000080
 const FILE_BASIC_INFORMATION, FILE_RENAME_INFORMATION, FILE_LINK_INFORMATION, FILE_DISPOSITION_INFORMATION = 4, 10, 11, 13
 
 # Open what `path` names from `base`, itself and not what a link there leads to, for `f` to use
-function opened(f::F, base::LocalBase, path::WindowsPath, desired::UInt32, disposition::UInt32 = FILE_OPEN, options::UInt32 = UInt32(0)) where {F}
+function opened(f::F, base::LocalFileBase, path::WindowsPath, desired::UInt32, disposition::UInt32 = FILE_OPEN, options::UInt32 = UInt32(0)) where {F}
     fd = ntopen(target(base, path)..., desired | SYNCHRONIZE, disposition,
                 options | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT)
     try
@@ -549,21 +549,21 @@ function setinformation(fd, class::Integer, info::Vector{UInt8})
     nothing
 end
 
-Base.mkdir(base::LocalBase, path::WindowsPath; mode::Integer = 0o777) =
+Base.mkdir(base::LocalFileBase, path::WindowsPath; mode::Integer = 0o777) =
     opened(Returns(nothing), base, path, FILE_LIST_DIRECTORY, FILE_CREATE, FILE_DIRECTORY_FILE)
 
-function Base.rm(base::LocalBase, path::WindowsPath; recursive::Bool = false)
+function Base.rm(base::LocalFileBase, path::WindowsPath; recursive::Bool = false)
     recursive && return removetree(base, path)
     opened(fd -> setinformation(fd, FILE_DISPOSITION_INFORMATION, UInt8[true]), base, path, DELETE) # marked, and gone once closed
 end
 
-function Base.touch(base::LocalBase, path::WindowsPath)
+function Base.touch(base::LocalFileBase, path::WindowsPath)
     close(open(base, path; write = true, create = true, truncate = false))
     utime(base, path, time(), time())
 end
 
 # `FILE_RENAME_INFORMATION` and `FILE_LINK_INFORMATION`: whether to replace, the directory to resolve from, and the name
-function destination(tobase::LocalBase, topath::WindowsPath, replace::Bool)
+function destination(tobase::LocalFileBase, topath::WindowsPath, replace::Bool)
     root, wname = target(tobase, topath)
     info = zeros(UInt8, 20 + 2 * length(wname))
     info[1] = replace
@@ -575,7 +575,7 @@ function destination(tobase::LocalBase, topath::WindowsPath, replace::Bool)
     info
 end
 
-Base.rename(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath; replace::Bool = true) =
+Base.rename(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath; replace::Bool = true) =
     opened(fd -> GC.@preserve tobase setinformation(fd, FILE_RENAME_INFORMATION, destination(tobase, topath, replace)), base, path, DELETE)
 
 # Metadata
@@ -604,9 +604,9 @@ end
 
 const ATTRIBUTE_ACCESS = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
 
-Base.chmod(base::LocalBase, path::WindowsPath, mode::Integer) = opened(fd -> setwritable(LocalFileHandle(fd, ATTRIBUTE_ACCESS, true), mode), base, path, ATTRIBUTE_ACCESS)
+Base.chmod(base::LocalFileBase, path::WindowsPath, mode::Integer) = opened(fd -> setwritable(LocalFileHandle(fd, ATTRIBUTE_ACCESS, true), mode), base, path, ATTRIBUTE_ACCESS)
 Base.chmod(hdl::LocalFileHandle, mode::Integer) = reopened(fd -> setwritable(fd, mode), hdl, ATTRIBUTE_ACCESS)
-utime(base::LocalBase, path::WindowsPath, atime::Real, mtime::Real) = opened(fd -> setbasic(fd, atime, mtime, 0), base, path, ATTRIBUTE_ACCESS)
+utime(base::LocalFileBase, path::WindowsPath, atime::Real, mtime::Real) = opened(fd -> setbasic(fd, atime, mtime, 0), base, path, ATTRIBUTE_ACCESS)
 utime(hdl::LocalFileHandle, atime::Real, mtime::Real) = reopened(fd -> setbasic(fd, atime, mtime, 0), hdl, ATTRIBUTE_ACCESS)
 
 # Links
@@ -631,13 +631,13 @@ function reparsetarget(fd)
     chopprefix(transcode(String, collect(reinterpret(UInt16, data[names + offset + 1:names + offset + len]))), "\\??\\")
 end
 
-linktext(base::LocalBase, path::WindowsPath) = String(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
+linktext(base::LocalFileBase, path::WindowsPath) = String(opened(reparsetarget, base, path, FILE_READ_ATTRIBUTES))
 linktext(hdl::LocalFileHandle) = String(reparsetarget(hdl))
 
 # Windows itself drops a name with the `..` after it, as a path does
-Base.realpath(base::LocalBase, text::AbstractString) = realpath(directory(base, WindowsPath(text)))
+Base.realpath(base::LocalFileBase, text::AbstractString) = realpath(directory(base, WindowsPath(text)))
 
-function Base.symlink(base::LocalBase, path::WindowsPath, text::String)
+function Base.symlink(base::LocalFileBase, path::WindowsPath, text::String)
     target = WindowsPath(text)
     directory = isdir(if isabsolute(target) stat(LocalFilesystem(), target) else stat(base, joinpath(something(parent(path), path), target)) end)
     flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | SYMBOLIC_LINK_FLAG_DIRECTORY * directory
@@ -647,10 +647,10 @@ function Base.symlink(base::LocalBase, path::WindowsPath, text::String)
     nothing
 end
 
-Base.hardlink(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath) =
+Base.hardlink(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath) =
     opened(fd -> GC.@preserve tobase setinformation(fd, FILE_LINK_INFORMATION, destination(tobase, topath, false)), base, path, FILE_READ_ATTRIBUTES)
 
-function copyfile(base::LocalBase, path::WindowsPath, tobase::LocalBase, topath::WindowsPath)
+function copyfile(base::LocalFileBase, path::WindowsPath, tobase::LocalFileBase, topath::WindowsPath)
     ok = @ccall "kernel32".CopyFileW(Base.cwstring(fullpath(base, path))::Ptr{UInt16}, Base.cwstring(fullpath(tobase, topath))::Ptr{UInt16}, 1::Cint)::Cint # which fails where there is something already
     iszero(ok) && failed("CopyFileW")
     nothing

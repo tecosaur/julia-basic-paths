@@ -84,7 +84,7 @@ function kernelcopy(from::RawFD, to::RawFD, size::Integer)
 end
 
 # There is no `renameat2`: the destination is looked for and then renamed onto, between which it can appear
-function renamenew(from::LocalBase, path::String, to::LocalBase, topath::String)
+function renamenew(from::LocalFileBase, path::String, to::LocalFileBase, topath::String)
     iszero(@ccall gc_safe = true faccessat(to::RawFD, topath::Cstring, 0::Cint, AT_SYMLINK_NOFOLLOW::Cint)::Cint) && return (Libc.errno(Libc.EEXIST); Cint(-1))
     @ccall gc_safe = true renameat(from::RawFD, path::Cstring, to::RawFD, topath::Cstring)::Cint
 end

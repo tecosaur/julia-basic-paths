@@ -153,7 +153,7 @@ end
 
 const RENAME_NOREPLACE = 1
 
-renamenew(from::LocalBase, path::String, to::LocalBase, topath::String) =
+renamenew(from::LocalFileBase, path::String, to::LocalFileBase, topath::String) =
     @ccall gc_safe = true renameat2(from::RawFD, path::Cstring, to::RawFD, topath::Cstring, RENAME_NOREPLACE::Cuint)::Cint
 
 # An `O_PATH` descriptor cannot itself be changed, but the file it leads to can be, by the path the kernel gives for it
