@@ -513,8 +513,6 @@ function transfer(f::Fn, base::FilesystemBase, path::AbstractPath, tobase::Files
     fallback(f, base, path)
 end
 
-const MetadataSetter = Union{typeof(chmod), typeof(chown), typeof(utime)}
-
 # The names of the `entries` of a directory, read at once so that the listing holds nothing open on it after
 function entrynames(entries)
     try

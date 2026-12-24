@@ -17,7 +17,7 @@ const ReadOnlyBase = LayerBase{<:ReadOnlyFilesystem}
 forward(f::Union{typeof(stat), typeof(lstat), typeof(linktext), typeof(children), typeof(isreadable), typeof(iswritable), typeof(isexecutable)},
         base::ReadOnlyBase, path::AbstractPath) = f(inner(base), path)
 forward(f::Fn, base::ReadOnlyBase, path::AbstractPath, arguments...; kwargs...) where {Fn} = unsupported(f, base, path)
-forward(f::Fn, hdl::LayerHandle{<:ReadOnlyFilesystem}, ::Real...) where {Fn <: MetadataSetter} = unsupported(f, hdl, "")
+forward(f::Fn, hdl::LayerHandle{<:ReadOnlyFilesystem}, ::Real, ::Real...) where {Fn} = unsupported(f, hdl, "") # what is given a number sets it
 transfer(f::Fn, base::ReadOnlyBase, path::AbstractPath, ::LayerBase, ::AbstractPath; kwargs...) where {Fn} = unsupported(f, base, path)
 Base.hardlink(hdl::LayerHandle{<:ReadOnlyFilesystem}, ::LayerBase, ::AbstractPath) = unsupported("hardlink", hdl, "")
 

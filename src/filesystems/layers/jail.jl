@@ -168,7 +168,9 @@ end
 forward(f::Fn, base::JailBase, path::AbstractPath, arguments::Vararg{Any, N}; kwargs...) where {Fn, N} =
     placed((dir, name) -> f(dir, name, arguments...; kwargs...), base, path; follow = f === touch)
 
-forward(f::Fn, base::JailBase, path::AbstractPath, settings::Vararg{Real, N}) where {Fn <: MetadataSetter, N} = resolved(hdl -> f(hdl, settings...), base, path)
+# Only `chmod`, `chown` and `utime` are given numbers, and they act on what the path leads to
+forward(f::Fn, base::JailBase, path::AbstractPath, setting::Real, settings::Vararg{Real, N}) where {Fn, N} =
+    resolved(hdl -> f(hdl, setting, settings...), base, path)
 
 removetree(base::JailBase, path::AbstractPath) = placed(removetree, base, path)
 
