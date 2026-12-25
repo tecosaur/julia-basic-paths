@@ -283,8 +283,13 @@ precompile(leading, (LocalFilepath, String))
 
 # As is what a script is likely to do with a local path
 precompile(parse, (Type{LocalFilepath}, String))
-for f in (read, open, stat, isfile, isdir, ispath, filesize, readdir, readlines, mkpath, rm, parent, string)
+for f in (read, open, stat, lstat, isfile, isdir, islink, ispath, filesize, readdir, readlines, readlink, realpath, touch, mkpath, rm,
+          handle, parent, repr, string)
     precompile(f, (LocalFilepath,))
 end
+for f in (cp, mv, relpath, startswith)
+    precompile(f, (LocalFilepath, LocalFilepath))
+end
+precompile(withext, (LocalFilepath, String))
 precompile(read, (LocalFilepath, Type{String}))
 precompile(write, (LocalFilepath, String))
