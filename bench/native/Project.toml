@@ -1,0 +1,9 @@
+[deps]
+BufferIO = "ff366017-094f-4144-bd70-a828a0d67152"
+Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
+Paths = "af21217b-5a25-4d73-8bb5-bba29f1f4102"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+
+[sources]
+Paths = {path = "../.."}
