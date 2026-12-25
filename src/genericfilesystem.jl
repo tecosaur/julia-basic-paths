@@ -135,6 +135,9 @@ contents(io::IO) = read(io)
 for f in (:readline, :readlines, :countlines)
     @eval Base.$f(path::Path; kwargs...) = open(io -> $f(io; kwargs...), path)
 end
+Base.readuntil(path::Path, delim; kwargs...) = open(io -> readuntil(io, delim; kwargs...), path)
+Base.copyuntil(out::IO, path::Path, delim; kwargs...) = open(io -> copyuntil(out, io, delim; kwargs...), path)
+Base.copyline(out::IO, path::Path; kwargs...) = open(io -> copyline(out, io; kwargs...), path)
 
 function Base.eachline(path::Path; keep::Bool = false)
     io = open(path)

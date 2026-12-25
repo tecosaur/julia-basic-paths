@@ -139,6 +139,8 @@ function reading(root; links::Bool = false)
         @testset "contents" begin
             @test read(at("file.txt"), String) == "hello\n" && read(at("dir/deep/leaf")) == b"leaf" && isempty(read(at("empty")))
             @test readlines(at("file.txt")) == ["hello"] && collect(eachline(at("file.txt"))) == ["hello"]
+            @test readuntil(at("dir/inner.txt"), 'e') == "inn" && readuntil(at("dir/inner.txt"), 'e'; keep = true) == "inne"
+            @test String(take!(copyuntil(IOBuffer(), at("dir/inner.txt"), 'e'))) == "inn" && String(take!(copyline(IOBuffer(), at("file.txt")))) == "hello"
             @test open(io -> read(io, String), at("dir/inner.txt")) == "inner"
             @test thrown(() -> read(at("missing"))) isa MissingPath
             @test thrown(() -> isempty(read(at("dir"))) || error("A directory was read as a file")) isa Union{Nothing, Failure}
@@ -216,6 +218,9 @@ function writing(root)
             @test read(at("a/new"), String) == "one"
             write(at("a/new"), "2")
             @test read(at("a/new"), String) == "2" && filesize(at("a/new")) == 1
+            @test thrown(() -> write(at("a/new"))) isa MethodError && read(at("a/new"), String) == "2"
+            @test write(at("a/new"), "a", 0x62, "c") == 3 && read(at("a/new"), String) == "abc"
+            write(at("a/new"), "2")
             @test thrown(() -> write(at("no/such/file"), "x")) isa MissingPath
             @test thrown(() -> open(at("a/new"); write = true, exclusive = true)) isa ExistingPath
             touch(at("a/touched"))

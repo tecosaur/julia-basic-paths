@@ -134,7 +134,7 @@ Return `path` if it is absolute, and otherwise `path` joined onto the working
 directory. Symbolic links are not followed; use `realpath` for that.
 """
 Base.abspath(path::LocalFilepath) = if isabsolute(path) path else joinpath(cwd(), path.path) end
-Base.abspath(path::Union{LocalRelpath, Entry{LocalFileHandle}}) = convert(LocalFilepath, path)
+Base.abspath(path::Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}) = convert(LocalFilepath, path)
 
 # The system tells where a handle is, which is where a path leads once every link has been followed
 Base.realpath(hdl::LocalFileHandle) = convert(LocalFilepath, hdl)
@@ -158,4 +158,35 @@ end
 directory(fs::LocalFilesystem, path::PlatformPath) = abspath(FilePath(fs, path))
 Base.print(io::IO, resource::Union{LocalFileHandle, LocalRelpath, Entry{LocalFileHandle}}) = print(io, lastpath(resource))
 Base.arg_gen(resource::Path{LocalFileHandle}) = [String(resource)]
-Base.cconvert(::Type{Cstring}, path::LocalFilepath) = String(path)
+Base.cconvert(::Type{T}, resource::Path{LocalFileHandle}) where {T <: Union{Cstring, Cwstring}} = Base.cconvert(T, String(resource))
+
+for f in (:redir_out, :redir_err, :redir_out_append, :redir_err_append)
+    @eval Base.$f(command::Base.AbstractCmd, file::Path{LocalFileHandle}) = Base.$f(command, String(file))
+end
+Base.redir_out(file::Path{LocalFileHandle}, command::Base.AbstractCmd) = Base.redir_out(String(file), command)
+Base.pipeline(command::Base.AbstractCmd, file::Path{LocalFileHandle}) = pipeline(command, String(file))
+Base.pipeline(file::Path{LocalFileHandle}, command::Base.AbstractCmd) = pipeline(String(file), command)
+
+# Code and libraries, by their full path: Base looks for a relative name beside the file being run, or in a list of directories
+full(file::Path{LocalFileHandle}) = String(abspath(file))
+
+(into::Base.IncludeInto)(file::Path{LocalFileHandle}) = into(full(file))
+(into::Base.IncludeInto)(mapexpr::Function, file::Path{LocalFileHandle}) = into(mapexpr, full(file))
+Base.include(mod::Module, file::Path{LocalFileHandle}) = Base.include(mod, full(file))
+Base.include(mapexpr::Function, mod::Module, file::Path{LocalFileHandle}) = Base.include(mapexpr, mod, full(file))
+Base.include_dependency(file::Path{LocalFileHandle}; options...) = include_dependency(full(file); options...)
+Base.evalfile(file::Path{LocalFileHandle}, args::Vector = String[]) = evalfile(full(file), args)
+Libc.Libdl.dlopen(file::Path{LocalFileHandle}, flags::Integer...; options...) = Libc.Libdl.dlopen(full(file), flags...; options...)
+
+Base.diskstat(path::Path{LocalFileHandle}) = diskstat(String(path))
+
+# Temporary files
+
+Base.tempname(parent::Path{LocalFileHandle}; options...) = LocalFilepath(tempname(String(parent); options...))
+Base.mktempdir(parent::Path{LocalFileHandle}; options...) = LocalFilepath(mktempdir(String(parent); options...))
+Base.mktempdir(f::Function, parent::Path{LocalFileHandle}; options...) = mktempdir(f ∘ LocalFilepath, String(parent); options...)
+Base.mktemp(f::Function, parent::Path{LocalFileHandle}) = mktemp((file, io) -> f(LocalFilepath(file), io), String(parent))
+function Base.mktemp(parent::Path{LocalFileHandle}; options...)
+    file, io = mktemp(String(parent); options...)
+    LocalFilepath(file), io
+end

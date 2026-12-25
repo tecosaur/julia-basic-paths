@@ -158,3 +158,79 @@ end
         wait(sender)
     end
 end
+
+@testset "running code from a path on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, realpath(d))
+        file, mod = joinpath(dir, P("code.jl")), Module()
+        write(file, "@__FILE__")
+        for source in (file, only(Paths.children(dir)), joinpath(handle(dir), P("code.jl")))
+            @test Base.include(mod, source) == Base.include(identity, mod, source) == evalfile(source) == String(file)
+            @test Base.IncludeInto(mod)(source) == Base.IncludeInto(mod)(identity, source) == String(file)
+        end
+        @test Base.include(expr -> 7, mod, file) == 7 && isnothing(include_dependency(file))
+        write(file, "ARGS")
+        @test evalfile(file, ["a"]) == ["a"]
+        # A relative path is from the working directory, and not from beside the file that includes it
+        mkdir(joinpath(dir, P("sub")))
+        write(joinpath(dir, P("sub/code.jl")), "\"beside\""); write(file, "\"working\"")
+        write(joinpath(dir, P("sub/outer.jl")), "include(relative)")
+        Core.eval(mod, :(relative = $(p"code.jl")))
+        cd(() -> @test(Base.include(mod, joinpath(dir, P("sub/outer.jl"))) == "working"), dir)
+    end
+end
+
+@testset "temporary files in a path on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, d)
+        @test parent(tempname(dir; suffix = ".txt")) == dir && !ispath(tempname(dir))
+        made = mktempdir(dir; prefix = "made")
+        @test made isa Paths.LocalFilepath && isdir(made) && parent(made) == dir && startswith(String(basename(made)), "made")
+        kept = mktempdir(made -> (@test(isdir(made) && parent(made) == dir); made), dir)
+        @test !ispath(kept)
+        file, io = mktemp(dir)
+        write(io, "text"); close(io)
+        @test file isa Paths.LocalFilepath && parent(file) == dir && read(file, String) == "text"
+        kept = mktemp((file, io) -> (@test(isfile(file) && isopen(io)); file), dir)
+        @test !ispath(kept)
+    end
+end
+
+@testset "commands redirected to and from a path on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, d)
+        from, to = joinpath(dir, P("from")), joinpath(dir, P("to"))
+        write(from, "text")
+        julia(code) = `$(Base.julia_cmd()) --startup-file=no -e $code`
+        copied, failed = julia("write(stdout, read(stdin))"), julia("print(stderr, \"oh\")")
+        run(pipeline(copied; stdin = from, stdout = to))
+        @test read(to, String) == "text"
+        run(pipeline(copied; stdin = handle(from), stdout = to, append = true))
+        @test read(to, String) == "texttext"
+        run(pipeline(from, copied, to))
+        @test read(to, String) == "text"
+        run(pipeline(failed; stderr = to))
+        @test read(to, String) == "oh"
+        run(pipeline(failed; stderr = to, append = true))
+        @test read(to, String) == "ohoh"
+    end
+end
+
+@testset "a library, and the space on a disk, by a path on $(Sys.KERNEL)" begin
+    library = parse(Paths.LocalFilepath, Libc.Libdl.dlpath("libjulia"))
+    @test Libc.Libdl.dlopen(library) == Libc.Libdl.dlopen(library, Libc.Libdl.RTLD_LAZY) == Libc.Libdl.dlopen(String(library))
+    @test diskstat(parent(library)).total == diskstat(String(parent(library))).total
+end
+
+@testset "a path in a call to C on $(Sys.KERNEL)" begin
+    mktempdir() do d
+        dir = parse(Paths.LocalFilepath, realpath(d))
+        file = joinpath(dir, P("a file"))
+        write(file, "x")
+        for path in (file, joinpath(handle(dir), P("a file")), only(Paths.children(dir)), handle(file), convert(Paths.PlatformPath, file))
+            @test (@ccall strlen(path::Cstring)::Csize_t) == ncodeunits(String(file))
+            @test (@ccall wcslen(path::Cwstring)::Csize_t) == length(transcode(Cwchar_t, String(file)))
+        end
+        @test_throws MethodError @ccall strlen(Paths.MemoryFilepath(Paths.MemoryFilesystem(), "/f")::Cstring)::Csize_t
+    end
+end

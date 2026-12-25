@@ -98,7 +98,7 @@ end
 Base.print(io::IO, p::PlainPath) = print(io, String(p))
 Base.broadcastable(p::PlainPath) = Ref(p)
 Base.arg_gen(p::PlainPath{Unbound}) = [String(p)]
-Base.cconvert(::Type{Cstring}, p::PlainPath{Unbound}) = String(p)
+Base.cconvert(::Type{T}, p::PlainPath{Unbound}) where {T <: Union{Cstring, Cwstring}} = Base.cconvert(T, String(p))
 Base.cconvert(::Type{Ptr{UInt8}}, p::PlainPath{Unbound}) = String(p)
 
 # Exceptions

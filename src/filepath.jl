@@ -151,7 +151,7 @@ for f in (:(Base.chmod), :(Base.chown), :utime)
     @eval $f(x::Path, settings::Real...) = (withbase($f, x, settings...); x)
 end
 
-Base.write(x::Path, data) = open(io -> write(io, data), x; write = true, create = true, truncate = true)
+Base.write(x::Path, data, more...) = open(io -> write(io, data, more...), x; write = true, create = true, truncate = true)
 
 # Copying and moving
 
