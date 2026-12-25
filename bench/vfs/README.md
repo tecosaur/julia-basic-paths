@@ -16,8 +16,8 @@ julia --project=. bench/vfs/run.jl
 ```
 
 `go` builds the afero side and `cargo` the rust-vfs side, each fetching its library the first time. A column is
-left out where its toolchain is missing or the build fails. Each time is the least that one call took, over
-batches timed for about a third of a second. Beside each other library's time is how many times Paths' time it
+left out where its toolchain is missing or the build fails. Each time is the least that one call took. The
+libraries take turns over five rounds, so that what slows the machine for a while is not all in one of them. Beside each other library's time is how many times Paths' time it
 is: above one, Paths is faster.
 
 The three do not do the same work everywhere:
@@ -28,7 +28,9 @@ The three do not do the same work everywhere:
   records removals. `CopyOnWriteFilesystem` also follows symbolic links within the union.
 - afero's `MemMapFs` and rust-vfs's `MemoryFS` are each one map from a whole path to a file.
   `MemoryFilesystem` is a tree of directories, with symbolic and hard links.
-- afero is given each path as a constant string. Paths and rust-vfs are given a path made beforehand.
+- afero is given each path as a string. Paths and rust-vfs are given a path made beforehand.
+- `stat` is of each of 1000 files, in a new order each time, as a processor learns the way through one that is
+  looked up again and again.
 - The walk is `afero.Walk`, `walk_dir` and `mapreducepath`.
 
 | File | |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"sort"
 	"time"
@@ -11,7 +12,10 @@ import (
 
 var sink int
 
-// The least time one call of f takes, in nanoseconds, over batches timed for about a third of a second
+const period = 60 * time.Millisecond
+
+// The least time one call of f takes, in nanoseconds, over batches of about 30 µs. run.jl runs this
+// several times, in turn with the others.
 func measure(f func()) float64 {
 	f()
 	batch := 1
@@ -20,19 +24,37 @@ func measure(f func()) float64 {
 		for i := 0; i < batch; i++ {
 			f()
 		}
-		if time.Since(start) > 200*time.Microsecond {
+		if time.Since(start) > 30*time.Microsecond {
 			break
 		}
 		batch *= 2
 	}
 	best := float64(1 << 62)
-	deadline := time.Now().Add(300 * time.Millisecond)
+	deadline := time.Now().Add(period)
 	for time.Now().Before(deadline) {
 		start := time.Now()
 		for i := 0; i < batch; i++ {
 			f()
 		}
 		if per := float64(time.Since(start).Nanoseconds()) / float64(batch); per < best {
+			best = per
+		}
+	}
+	return best
+}
+
+// As above, for one of `paths`, all of which f is called with in a new order each time: the processor would learn how
+// each branch goes for one path, or for many in the same order
+func measureEach(paths []string, f func(string)) float64 {
+	best := float64(1 << 62)
+	deadline := time.Now().Add(period)
+	for time.Now().Before(deadline) {
+		rand.Shuffle(len(paths), func(i, j int) { paths[i], paths[j] = paths[j], paths[i] })
+		start := time.Now()
+		for _, path := range paths {
+			f(path)
+		}
+		if per := float64(time.Since(start).Nanoseconds()) / float64(len(paths)); per < best {
 			best = per
 		}
 	}
@@ -64,13 +86,23 @@ func populate(fs afero.Fs, root string) {
 func suite(label string, fs afero.Fs, root string, writable bool) {
 	data := make([]byte, 1024)
 	report := func(name string, f func()) { fmt.Printf("%s\t%s\t%.1f\n", label, name, measure(f)) }
-	report("stat a file", func() {
-		info, err := fs.Stat(root + "/a/b/c/file")
+	files, missing := []string{}, []string{}
+	for d := 0; d < 10; d++ {
+		for i := 0; i < 100; i++ {
+			files = append(files, fmt.Sprintf("%s/tree/dir%d/file%d", root, d, i))
+			missing = append(missing, fmt.Sprintf("%s/tree/dir%d/gone%d", root, d, i))
+		}
+	}
+	reportEach := func(name string, paths []string, f func(string)) {
+		fmt.Printf("%s\t%s\t%.1f\n", label, name, measureEach(paths, f))
+	}
+	reportEach("stat a file", files, func(path string) {
+		info, err := fs.Stat(path)
 		must(err)
 		sink += int(info.Size())
 	})
-	report("stat a missing file", func() {
-		if _, err := fs.Stat(root + "/a/b/c/missing"); err == nil {
+	reportEach("stat a missing file", missing, func(path string) {
+		if _, err := fs.Stat(path); err == nil {
 			panic("found")
 		}
 	})
