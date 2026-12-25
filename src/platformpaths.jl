@@ -199,7 +199,8 @@ is where it was written.
 """
 @inline function steps(::Type{P}, text::String) where {P <: PlainPath}
     prefix = rootprefix(P, text)
-    if isempty(prefix) nothing else parse(P, prefix) end, Names{P}(text, ncodeunits(prefix) + 1)
+    top = if isempty(prefix) nothing elseif P == PosixPath PosixPath("/") else parse(P, prefix) end # a literal is parsed once, when compiled
+    top, Names{P}(text, ncodeunits(prefix) + 1)
 end
 
 # Whether `path` is seen at a glance to be as `parsepath` would leave it, as most are, and valid. It may be so where this is `false`
