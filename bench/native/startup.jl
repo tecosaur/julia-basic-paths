@@ -1,7 +1,7 @@
 # What the first use of an operation costs: `julia --project=bench/native bench/native/startup.jl`
 #
 # Each is done once in a new process, for which the least of several is given. A package takes time to load that Base
-# does not, so that has a row to itself.
+# does not, so that has a row to itself. This is for finding what to precompile, and is not among the results recorded.
 
 using Printf
 
@@ -36,6 +36,6 @@ function (@main)(_)
         for (name, (ours, theirs)) in OPERATIONS
             @printf("%-28s%8.2f%8.2f\n", name, least(paths => ours, strings => theirs)...)
         end
-        @printf("%-28s%8.2f\n", "load the package", least("" => "using Paths")...)
+        @printf("%-28s%8.2f\n", "load the package", only(least("" => "using Paths")))
     end
 end

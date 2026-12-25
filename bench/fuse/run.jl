@@ -17,6 +17,8 @@ using Printf
 using REPL: LineEdit, Terminals
 using StyledStrings: @styled_str, blend
 
+include("../results.jl")
+
 const HERE = @__DIR__
 const JULIA = Base.julia_cmd()
 
@@ -177,14 +179,16 @@ end
 scale, repeats = get(ARGS, 1, "1"), parse(Int, get(ARGS, 2, "5"))
 servers = ["memfs_ll" => memfs(), "fuser" => fuser(), "Paths" => `$JULIA --project=$(dirname(dirname(HERE))) $(joinpath(HERE, "serve.jl"))`]
 filter!(server -> !isnothing(last(server)), servers)
+recording() && length(servers) < 3 && error("memfs_ll and fuser are both needed to record results, and one could not be built")
 targets = [String(readchomp(`stat --file-system --format=%T $(tempdir())`)); first.(servers)]
 
 adoptcolours()
 heading(targets)
-rows = Tuple{Vector{Float64}, Vector{NTuple{3, Float64}}}[]
+rows, names = Tuple{Vector{Float64}, Vector{NTuple{3, Float64}}}[], String[]
 failures = mktempdir() do native
     served(Cmd[last(server) for server in servers]) do dirs
         measure([native; dirs], scale, repeats) do name, operations, taken
+            push!(names, name)
             push!(rows, summed(operations, taken))
             row(name, last(rows)...)
         end
@@ -195,3 +199,6 @@ row("geometric mean", [geomean(rates[target] for (rates, _) in rows) for target 
     [ntuple(part -> geomean(ratios[other][part] for (_, ratios) in rows), 3) for other in 1:length(targets) - 2])
 ruled('━', targets)
 foreach(((target, failure),) -> println(' ', styled"{shadow:$(targets[parse(Int, target)]) could not $failure}"), failures)
+others = targets[2:end - 1]
+record("fuse", ["workload"; [["no mount"]; targets[2:end]] .* " op/s"; vec([kind * other for kind in ("Paths × ", "least × ", "most × "), other in others])],
+       [[name; rates; reduce(vcat, collect.(ratios))] for (name, (rates, ratios)) in zip(names, rows)])

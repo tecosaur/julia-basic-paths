@@ -10,6 +10,8 @@ using Printf, Random
 using Paths
 using Paths: MemoryFilesystem, JailedFilesystem, ReadOnlyFilesystem, CopyOnWriteFilesystem, LocalFilepath
 
+include("../results.jl")
+
 const ROUNDS, PERIOD = 5, 60_000_000
 
 # The least time one call of `f` takes, in nanoseconds, over batches of about 30 µs
@@ -60,7 +62,7 @@ end
 const TIMES = Dict{String, Dict{Tuple{String, String}, Float64}}() # of each library, by filesystem and operation
 const ROWS = Tuple{String, String}[]
 
-function record(library::String, row::Tuple{String, String}, time::Float64)
+function keep(library::String, row::Tuple{String, String}, time::Float64)
     times = get!(valtype(TIMES), TIMES, library)
     times[row] = min(get(times, row, Inf), time)
 end
@@ -74,7 +76,7 @@ function suite(label::String, root::Path, writable::Bool)
     out, new = p"$root/a/b/c/out", p"$root/a/b/c/new"
     function report(name, f, paths...)
         (label, name) in ROWS || push!(ROWS, (label, name))
-        record("Paths", (label, name), measure(f, paths...))
+        keep("Paths", (label, name), measure(f, paths...))
     end
     report("stat a file", path -> filesize(stat(path)), each("file"))
     report("stat a missing file", path -> ispath(stat(path)) && error("found"), missing)
@@ -116,13 +118,14 @@ duration(ns::Float64) = if ns < 1e3 @sprintf("%.0f ns", ns) elseif ns < 1e6 @spr
 others = filter(!isnothing ∘ last, [
     "afero" => built(joinpath(@__DIR__, "afero"), `go build -o aferobench .`, "aferobench"),
     "rust-vfs" => built(joinpath(@__DIR__, "rust-vfs"), `cargo build --release --quiet`, joinpath("target", "release", "rustvfsbench"))])
+recording() && length(others) < 2 && error("afero and rust-vfs are both needed to record results, and one could not be built")
 
 for _ in 1:ROUNDS
     suites()
     # Each prints a line for each time: the filesystem, the operation, and nanoseconds, with tabs between
     for (library, program) in others, line in eachline(program)
         label, name, time = split(line, '\t')
-        record(library, (String(label), String(name)), parse(Float64, time))
+        keep(library, (String(label), String(name)), parse(Float64, time))
     end
 end
 
@@ -139,3 +142,5 @@ for (label, name) in ROWS
     end
     println()
 end
+record("vfs", ["filesystem"; "operation"; "Paths ns"; first.(others) .* " ns"],
+       [[label, name, TIMES["Paths"][label, name], (get(TIMES[library], (label, name), nothing) for (library, _) in others)...] for (label, name) in ROWS])

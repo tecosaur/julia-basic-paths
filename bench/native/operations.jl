@@ -113,7 +113,7 @@ function files(root::String)
      Operation("make and remove a directory", :mkdir_remove, () -> (rm(mkdir(new)); 0), () -> (rm(mkdir(at("new"))); 0); q = at("new")),
      Operation("rename there and back", :rename_twice, () -> (Base.rename(small, new); Base.rename(new, small); 0), () -> (Base.rename(at("small"), at("new")); Base.rename(at("new"), at("small")); 0); p = at("small"), q = at("new")),
      Operation("link, read the link, remove", :link_read_remove, () -> (symlink(small, new); n = length_of(readlink(new)); rm(new); n), () -> (symlink(at("small"), at("new")); n = ncodeunits(readlink(at("new"))); rm(at("new")); n); p = at("small"), q = at("new")),
-     Operation("copy 200 B, remove", :copy_remove, () -> (n = filesize(cp(small, new)); rm(new); n), () -> (n = filesize(cp(at("small"), at("new"))); rm(at("new")); n); p = at("small"), q = at("new"), n = 200),
+     Operation("copy 200 B, remove", :copy_remove, () -> (cp(small, new); rm(new); 200), () -> (cp(at("small"), at("new")); rm(at("new")); 200); p = at("small"), q = at("new"), n = 200),
      Operation("realpath", :real_path, () -> length_of(realpath(small)), () -> ncodeunits(realpath(at("small"))); p = at("small"), n = 1),
      Operation("realpath, through a link", :real_path, () -> length_of(realpath(linked)), () -> ncodeunits(realpath(at("link/f1"))); p = at("link/f1")),
      Operation("realpath, through a link, deep", :real_path, () -> length_of(realpath(linkeddeep)), () -> ncodeunits(realpath(at("link/a/b/c/d/e/f/g"))); p = at("link/a/b/c/d/e/f/g"), n = 2),
@@ -130,8 +130,8 @@ function files(root::String)
      Operation("mkpath, already there", :path_present, () -> (mkpath(fifty); 0), () -> (mkpath(at("fifty")); 0); p = at("fifty"))]
 end
 
-# Reading and writing through a buffer. What the others do in place is done in place here too, which `IOStream`, in
-# the Base column, has no way to do.
+# Reading and writing through a buffer. A path is opened as an `IOStream`, as a string is, or read and written with
+# BufferIO. That can work on the text in place where the others do, which an `IOStream` has no way to do.
 
 const PLACES = rand(RNG, 0:2^20 - 8, 1000)
 const PIECES = [word() for _ in 1:20_000]
@@ -191,16 +191,23 @@ function streams(root::String)
     write(at("log"), join((string(if rand(RNG) < 0.02 "ERROR" else "INFO" end, ' ', join((word() for _ in 1:rand(RNG, 1:12)), ' '), '\n') for _ in 1:20_000)))
     write(at("csv"), join((string(i, ',', word(), ',', number, '\n') for (i, number) in enumerate(INTEGERS))))
     write(at("bytes"), rand(UInt8, 2^20))
-    log, csv, bytes, out = local_path.(at.(("log", "csv", "bytes", "out")))
+    log, out = local_path(at("log")), local_path(at("out"))
     lengths(io) = sum(ncodeunits, eachline(io))
-    [Operation("lines, a string for each", :line_strings, () -> reader(lengths, log), () -> open(lengths, at("log")); p = at("log")),
-     Operation("lines, in place", :line_lengths, () -> reader(io -> sum(length, line_views(io)), log); p = at("log")),
-     Operation("count the words", :count_words, () -> reader(io -> first(blocks(words, (0, false), io)), log), () -> open(io -> sum(line -> count(Returns(true), eachsplit(line)), eachline(io)), at("log")); p = at("log")),
-     Operation("add up a column of a CSV", :sum_column, () -> reader(io -> sum(last_column, line_views(io)), csv), () -> open(io -> sum(last_column, eachline(io)), at("csv")); p = at("csv")),
-     Operation("keep some lines", :filter_lines, () -> writer(to -> reader(from -> filtered(from, to), log), out), () -> open(to -> open(from -> filtered(from, to), at("log")), at("out"), "w"); p = at("log"), q = at("out")),
-     Operation("write 20,000 short pieces", :write_pieces, () -> writer(write_pieces, out), () -> open(write_pieces, at("out"), "w"); p = at("out"), data = located(PIECES)),
-     Operation("add up bytes, one by one", :sum_bytes, () -> reader(sum_bytes, log), () -> open(sum_bytes, at("log")); p = at("log")),
-     Operation("8 B from each of 1000 places", :read_places, () -> reader(read_places, bytes), () -> open(read_places, at("bytes")); p = at("bytes"), data = PLACES)]
+    # What reads `file` by `f`, as a stream of either kind unless BufferIO has a way of its own
+    function reads(name, symbol, f::F, file, buffered::G = f; data = UInt8[]) where {F, G}
+        text, path = at(file), local_path(at(file))
+        Operation(name, symbol, () -> open(f, path), () -> open(f, text); bufferio = () -> reader(buffered, path), p = text, data)
+    end
+    [reads("lines, a string for each", :line_strings, lengths, "log"),
+     Operation("lines, in place", :line_lengths, nothing; bufferio = () -> reader(io -> sum(length, line_views(io)), log), p = at("log")),
+     reads("count the words", :count_words, io -> sum(line -> count(Returns(true), eachsplit(line)), eachline(io)), "log", io -> first(blocks(words, (0, false), io))),
+     reads("add up a column of a CSV", :sum_column, io -> sum(last_column, eachline(io)), "csv", io -> sum(last_column, line_views(io))),
+     Operation("keep some lines", :filter_lines, () -> open(to -> open(from -> filtered(from, to), log), out; write = true), () -> open(to -> open(from -> filtered(from, to), at("log")), at("out"), "w");
+               bufferio = () -> writer(to -> reader(from -> filtered(from, to), log), out), p = at("log"), q = at("out")),
+     Operation("write 20,000 short pieces", :write_pieces, () -> open(write_pieces, out; write = true), () -> open(write_pieces, at("out"), "w");
+               bufferio = () -> writer(write_pieces, out), p = at("out"), data = located(PIECES)),
+     reads("add up bytes, one by one", :sum_bytes, sum_bytes, "log"),
+     reads("8 B from each of 1000 places", :read_places, read_places, "bytes"; data = PLACES)]
 end
 
 # Moving 64 MB, where the time is of copying memory
@@ -213,5 +220,5 @@ function bulk(root::String)
     [Operation("read into new memory", :read_file, () -> length(read(large)), () -> length(read(at("large"))); p = at("large")),
      Operation("read into an array", :read_into, () -> length(read!(large, room)), () -> length(read!(at("large"), room)); p = at("large"), data = room),
      Operation("write", :write_file, () -> write(out, content), () -> write(at("out"), content); p = at("out"), data = content),
-     Operation("copy, remove", :copy_remove, () -> (n = filesize(cp(large, new)); rm(new); n), () -> (n = filesize(cp(at("large"), at("new"))); rm(at("new")); n); p = at("large"), q = at("new"), n = 2^26)]
+     Operation("copy, remove", :copy_remove, () -> (cp(large, new); rm(new); 2^26), () -> (cp(at("large"), at("new")); rm(at("new")); 2^26); p = at("large"), q = at("new"), n = 2^26)]
 end

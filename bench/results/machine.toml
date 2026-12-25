@@ -1,0 +1,12 @@
+date = 2026-12-25
+kernel = "Linux 7.3.10-1-default"
+processor = "13th Gen Intel(R) Core(TM) i5-13600K"
+source = "3f09f48b44f9a0c65c5c3e0872fe20e0fd42868583a0c01892554fe265b0154e"
+
+[versions]
+cc = "cc (SUSE Linux) 16.2.1 20261106"
+go = "go version go1.27.5 linux/amd64"
+julia = "1.14.0-beta2"
+libfuse = "fusermount3 version: 3.18.3"
+rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
+zig = "0.15.2"

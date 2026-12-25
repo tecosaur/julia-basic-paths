@@ -25,6 +25,8 @@ left out. `calls.jl` needs `strace`.
 
 - **floor**: the system calls that do the work in the least time, made with no library. This is the kernel's share of the
   time, which nothing in a language can reduce. Paths as text need no system calls, and so have no floor.
+- **BufferIO**, for streams: a path read or written with `Paths.reader` or `Paths.writer`, where **Paths** is an `IOStream`
+  from `open`. The ratios are of this column where there is one.
 - **C**, **Rust**, **Zig**: the operation as it would plainly be written with the standard library. C has none for
   paths, so there it is written by hand, for text of known length: a second kind of floor.
 - **× floor**, **× best**: how many times as long Paths takes as the floor, and as the best of the three languages. This
@@ -56,8 +58,8 @@ the same one before any is timed, so none can do less than the others unnoticed.
 - **Making directories:** the floor knows that they are missing, and the others have to find out.
 - **`realpath`:** the floor knows whether there is a link in the path and how deep it is, and so which way is quickest. C,
   Rust and Base ask of each part whether it is a link, so they take longer the deeper a path is. Zig and Paths do not.
-- **Streams:** where the others work in the buffer, so does Paths, by way of BufferIO. `IOStream`, in the Base column,
-  can only make a string for each line.
+- **Streams:** where the others work in the buffer, so does BufferIO. `IOStream`, which both the Paths and the Base
+  columns use, can only make a string for each line.
 
 ## What is not measured here
 

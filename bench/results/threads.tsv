@@ -1,0 +1,12 @@
+operation	contender	M/s with 1	M/s with 2	M/s with 4	M/s with 6
+stat	floor	5	9.78	19.4	27.1
+stat	Paths	4.99	10	19.7	27
+stat	Base	3.67	7.19	13.7	19.1
+open and close	floor	2.42	3.86	3.41	3.66
+open and close	Paths	2.26	3.6	3.44	3.63
+open and close	Base	1.39	1.93	2.44	2.36
+read 200 B	floor	1.47	2.43	3.73	3.4
+read 200 B	Paths	1.31	2.18	3.12	3.3
+read 200 B	Base	1.15	1.56	2.74	2.57
+join, no system call	Paths	36	79	148	191
+join, no system call	Base	42.5	73	116	139

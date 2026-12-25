@@ -2,6 +2,8 @@
 
 using Libdl
 
+include("../results.jl")
+
 const BUILD = mkpath(joinpath(@__DIR__, "build"))
 const COMPILERS = ["floor" => out -> `cc -O3 -march=native -shared -fPIC -w -o $out floor.c`,
                    "C" => out -> `cc -O3 -march=native -shared -fPIC -w -o $out native.c`,
@@ -19,18 +21,20 @@ function built()
         if made
             push!(libraries, language => dlopen(library))
         else
-            println(stderr, "Leaving out $language, which could not be built. ", first(eachline(seekstart(log)), 3)...)
+            reason = "$language could not be built. $(join(Iterators.take(eachline(seekstart(log)), 3), ' '))"
+            recording() && error(reason)
+            println(stderr, "Leaving out a column: ", reason)
         end
     end
     libraries
 end
 
 """
-    Operation(name, symbol, paths, base; p, q, data, before, after, per)
+    Operation(name, symbol, paths, base; bufferio, p, q, data, before, after, per)
 
 One row of a table: the function `symbol` of each native library, called with
-`p`, `q` and `data`, and the same done by `paths` and by `base`. Each returns a
-number that says what it did, on which all must agree.
+`p`, `q` and `data`, and the same done by `paths`, by `base`, and with streams of
+BufferIO by `bufferio`. Each returns a number, on which all must agree.
 
 An operation with something to do `before` or `after` each call, such as to make
 what it uses up or to clear away what it made, is timed one call at a time. A
@@ -40,6 +44,7 @@ struct Operation
     name::String
     symbol::Symbol
     paths::Union{Function, Nothing}
+    bufferio::Union{Function, Nothing}
     base::Union{Function, Nothing}
     p::String
     q::String
@@ -50,8 +55,8 @@ struct Operation
     per::Int
 end
 
-Operation(name, symbol, paths, base = nothing; p = "", q = "", data = UInt8[], n = length(data), before = Returns(nothing), after = Returns(nothing), per = 1) =
-    Operation(name, symbol, paths, base, p, q, data, n, before, after, per)
+Operation(name, symbol, paths, base = nothing; bufferio = nothing, p = "", q = "", data = UInt8[], n = length(data), before = Returns(nothing), after = Returns(nothing), per = 1) =
+    Operation(name, symbol, paths, bufferio, base, p, q, data, n, before, after, per)
 
 isonce(op::Operation) = !(op.before isa Returns && op.after isa Returns)
 
@@ -73,6 +78,7 @@ function columns(op::Operation, libraries)
         isnothing(f) || push!(found, language => Native(f, op.p, op.q, op.data, op.n))
     end
     isnothing(op.paths) || push!(found, "Paths" => op.paths)
+    isnothing(op.bufferio) || push!(found, "BufferIO" => op.bufferio)
     isnothing(op.base) || push!(found, "Base" => op.base)
     found
 end

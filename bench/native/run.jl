@@ -8,17 +8,16 @@ using Printf, Random
 include("harness.jl")
 include("operations.jl")
 
-const ROUNDS, SECONDS, SAMPLE = 5, 0.03, 3e-5
+const ROUNDS, PERIOD, SAMPLE = 5, 3e7, 3e4 # in nanoseconds
 
-# The seconds that a call of `f` takes, over `times` calls. Nothing is learnt from what surrounds a call, or left out
-# of it because its result is not used.
+# The nanoseconds that a call of `f` takes, over `times` calls
 function sample(f::F, times::Int) where {F}
     start = time_ns()
     for _ in 1:times Base.donotdelete(@noinline f()) end
-    (time_ns() - start) / 1e9 / times
+    (time_ns() - start) / times
 end
 
-# How many calls make a sample long enough for the clock to measure
+# How many calls last long enough for the clock to measure
 function calls_for(f)
     sample(f, 1)
     times = 1
@@ -26,68 +25,80 @@ function calls_for(f)
     times
 end
 
-# The least time in each column of `fs`, which take turns in a new order for every sample, so that whatever else the
-# machine does falls on all of them
-function compared(op::Operation, fs::Vector)
-    times = if isonce(op) fill(1, length(fs)) else map(calls_for, fs) end
-    least, taken = fill(Inf, length(fs)), 0
-    deadline = time_ns() + SECONDS * length(fs) * 1e9
+# The least time in each column. They take turns, so that whatever else the machine does falls on all of them.
+function compared(op::Operation, columns)
+    times = Dict(column => if isonce(op) 1 else calls_for(f) end for (column, f) in columns)
+    least, taken = Dict(column => Inf for (column, _) in columns), 0
+    deadline = time_ns() + PERIOD * length(columns)
     while time_ns() < deadline || taken < 3
-        for column in shuffle(eachindex(fs))
+        for (column, f) in shuffle(columns)
             op.before()
-            least[column] = min(least[column], sample(fs[column], times[column]))
+            least[column] = min(least[column], sample(f, times[column]) / op.per)
             op.after()
         end
         taken += 1
     end
-    least ./ op.per
+    least
 end
 
-function allocated(f::F, before, after) where {F}
-    before()
+function allocated(op::Operation, f::F) where {F}
+    op.before()
     bytes = @allocated f()
-    after()
-    bytes
+    op.after()
+    bytes / op.per
+end
+allocated(::Operation, ::Nothing) = nothing
+
+# The least times of an operation, and how many times as long as the floor and the best language ours took in each round
+struct Result
+    op::Operation
+    times::Dict{String, Float64}
+    floor::Vector{Float64}
+    best::Vector{Float64}
 end
 
-function duration(seconds::Float64)
-    for (unit, scale) in ("ns" => 1e9, "µs" => 1e6, "ms" => 1e3)
-        value = seconds * scale
-        value < 999.5 && return if value < 9.995 @sprintf("%.2f %s", value, unit) elseif value < 99.95 @sprintf("%.1f %s", value, unit) else @sprintf("%.0f %s", value, unit) end
+function Result(op::Operation, rounds)
+    ours = if isnothing(op.bufferio) "Paths" else "BufferIO" end
+    ratios(columns) = [round[ours] / minimum(column -> get(round, column, Inf), columns) for round in rounds if !isdisjoint(columns, keys(round))]
+    Result(op, reduce(mergewith(min), rounds), ratios(["floor"]), ratios(["C", "Rust", "Zig"]))
+end
+
+function measured(ops::Vector{Operation}, libraries)
+    foreach(op -> agree(op, libraries), ops)
+    # Each is come back to, as some disturbances outlast the time given to one
+    rounds = [map(op -> compared(op, columns(op, libraries)), ops) for _ in 1:ROUNDS]
+    [Result(op, [round[index] for round in rounds]) for (index, op) in enumerate(ops)]
+end
+
+# The report
+
+function duration(ns::Float64)
+    for (unit, scale) in ("ns" => 1, "µs" => 1e3, "ms" => 1e6)
+        ns < 999.5scale && return string(rstrip(@sprintf("%#.3g", ns / scale), '.'), ' ', unit)
     end
-    @sprintf("%.2f s ", seconds)
+    @sprintf("%.2f s ", ns / 1e9)
 end
 
-cell(shown, ::Nothing) = "–"
-cell(shown, value) = shown(value)
-
+shown(written, value) = if isnothing(value) || isempty(value) "–" else written(value) end
 middle(values) = sort(values)[(end + 1) ÷ 2]
 
-function table(title::String, ops::Vector{Operation}, libraries)
-    foreach(op -> agree(op, libraries), ops)
-    cells = [columns(op, libraries) for op in ops]
-    # Each operation is come back to, as some disturbances last for longer than one is measured for
-    rounds = [[Dict(zip(first.(cell), compared(op, last.(cell)))) for (op, cell) in zip(ops, cells)] for _ in 1:ROUNDS]
-    shown = [first.(libraries); "Paths"; "Base"]
-    println('\n', rpad(title, 30), join(lpad.(shown, 10)), " │", lpad("× floor", 9), lpad("× best", 9), lpad("least–most", 12), " │", lpad("Paths B", 9), lpad("Base B", 9))
-    println('─'^(31 + 10length(shown)), '┼', '─'^31, '┼', '─'^18)
-    for (index, op) in enumerate(ops)
-        times = [round[index] for round in rounds]
-        time(column) = if haskey(first(times), column) minimum(getindex.(times, column)) end
-        # How many times as long as the least of `others` Paths takes, in each round
-        function ratios(others)
-            there = filter(column -> haskey(first(times), column), others)
-            isempty(there) && return
-            [round["Paths"] / minimum(column -> round[column], there) for round in times]
-        end
-        floor, best = ratios(["floor"]), ratios(["C", "Rust", "Zig"])
-        bytes(f) = if !isnothing(f) allocated(f, op.before, op.after) / op.per end
-        println(rpad(op.name, 30), join(lpad(cell(duration, time(column)), 10) for column in shown),
-                " │", join(lpad(cell(x -> @sprintf("%.2f", middle(x)), ratio), 9) for ratio in (floor, best)),
-                lpad(cell(x -> @sprintf("%.2f–%.2f", extrema(x)...), best), 12),
-                " │", join(lpad(cell(x -> string(round(Int, x)), bytes(f)), 9) for f in (op.paths, op.base)))
+function show_table(title::String, results::Vector{Result})
+    present = filter(column -> any(result -> haskey(result.times, column), results), CONTENDERS)
+    println('\n', rpad(title, 30), join(lpad.(present, 10)), " │", lpad("× floor", 9), lpad("× best", 9), lpad("least–most", 12), " │", lpad("Paths B", 9), lpad("Base B", 9))
+    println('─'^(31 + 10length(present)), '┼', '─'^31, '┼', '─'^18)
+    for (; op, times, floor, best) in results
+        println(rpad(op.name, 30), join(lpad(shown(duration, get(times, column, nothing)), 10) for column in present),
+                " │", join(lpad(shown(ratios -> @sprintf("%.2f", middle(ratios)), ratios), 9) for ratios in (floor, best)), lpad(shown(ratios -> @sprintf("%.2f–%.2f", extrema(ratios)...), best), 12),
+                " │", join(lpad(shown(bytes -> string(round(Int, bytes)), allocated(op, f)), 9) for f in (op.paths, op.base)))
     end
 end
+
+function recorded(table::String, (; op, times, best)::Result)
+    least, most = if isempty(best) nothing, nothing else extrema(best) end
+    [table; op.name; [get(times, column, nothing) for column in CONTENDERS]; least; most; allocated(op, op.paths); allocated(op, op.base)]
+end
+
+const CONTENDERS = [first.(COMPILERS); "Paths"; "BufferIO"; "Base"]
 
 const TABLES = ["names" => ("paths as text, each", (libraries, _) -> names(libraries)),
                 "files" => ("files and directories", (_, root) -> files(root)),
@@ -98,7 +109,12 @@ function (@main)(args)
     chosen = filter(((name, _),) -> isempty(args) || name in args, TABLES)
     issubset(args, first.(TABLES)) || error("The tables are $(join(first.(TABLES), ", ", " and ")), and not $(join(setdiff(args, first.(TABLES)), ", "))")
     libraries = built()
-    for (_, (title, operations)) in chosen
-        mktempdir(root -> table(title, operations(libraries, root), libraries))
+    rows = mapreduce(vcat, chosen) do (name, (title, operations))
+        mktempdir() do root
+            results = measured(operations(libraries, root), libraries)
+            show_table(title, results)
+            map(result -> recorded(name, result), results)
+        end
     end
+    record("native", ["table"; "operation"; CONTENDERS .* " ns"; "least × best"; "most × best"; "Paths bytes"; "Base bytes"], rows)
 end

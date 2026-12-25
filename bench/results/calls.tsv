@@ -1,0 +1,31 @@
+operation	floor	C	Rust	Zig	Paths	Base	calls of Paths
+open and close	2	2	2	2	2	2	openat close
+stat	1	1	1	1	1	1	newfstatat
+stat, nothing there	1	1	1	1	1	1	newfstatat
+stat, from an open directory	1	1		1	1		newfstatat
+stat of an open file	1	1	1	1	1		fstat
+read 200 B	4	4	5	5	4	3	openat fstat pread64 close
+read 200 B as text			5		4	3	openat fstat pread64 close
+read 200 B of an open file	2	2			2		fstat pread64
+read 64 kB	4	4	5	5	4	7	openat fstat pread64 close
+read, nothing there	1	1	1	1	3	1	openat 2×rt_sigprocmask
+write 200 B	3	3	3	3	3	3	openat pwrite64 close
+change the mode	1	1	1		1	1	fchmodat
+make and remove a directory	2	2	2	2	3	4	mkdirat 2×unlinkat
+rename there and back	2	2	2	2	2	2	2×renameat
+link, read the link, remove	3	3	3	3	3	4	symlinkat readlinkat unlinkat
+copy 200 B, remove	7	7	10	10	8	24	newfstatat 2×openat fstat copy_file_range 2×close unlinkat
+realpath	2	3	3	3	2	3	openat2 close
+realpath, through a link	4	5	5	3	4	5	openat2 openat readlink close
+realpath, through a link, deep	3	11	11	3	4	11	openat2 openat readlink close
+children, of 50	4	5	5	6	4		openat 2×getdents64 close
+children, of 5000	8	9	9	153	8		openat 6×getdents64 close
+readdir, of 50	4	5	5	6	4	5	openat 2×getdents64 close
+readdir, of 5000	8	9	9	153	8	9	openat 6×getdents64 close
+walk 1000 files	84	147	105	125	84	149	21×openat 42×getdents64 21×close
+sizes of 1000 files	1084	1147	1105	1125	1085	1149	21×openat 1001×newfstatat 42×getdents64 21×close
+make 1000 files	2063	2021	2021	2063	2021	2021	21×mkdirat 1000×openat 1000×close
+copy 1000 files		6210			7211	12211	1021×newfstatat 21×mkdirat 2063×openat 1001×fstat 42×getdents64 2063×close 1000×copy_file_range
+remove 1000 files	1105	2208	1169	1126	1106	3168	1022×unlinkat 21×openat 42×getdents64 21×close
+mkpath, three levels	3	5	5	5	6	10	newfstatat 5×mkdirat
+mkpath, already there	1	3	2	2	1	1	newfstatat

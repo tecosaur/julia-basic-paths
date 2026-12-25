@@ -40,6 +40,14 @@ function concurrently(f, count::Int)
     end
 end
 
+# How many entries `dir` has. `readdir` sorts them whatever it is told, which takes longer for names in no order.
+function listed(dir::String)
+    stream, count = (@ccall opendir(dir::Cstring)::Ptr{Cvoid}), 0
+    while (@ccall readdir(stream::Ptr{Cvoid})::Ptr{Cvoid}) != C_NULL count += 1 end
+    @ccall closedir(stream::Ptr{Cvoid})::Cint
+    count
+end
+
 # The workloads, each a name, a count of operations, what makes ready for them in a directory, and what performs them there
 function workloads(files::Int, big::Int)
     block, buffer, names = rand(UInt8, BLOCK), Vector{UInt8}(undef, BLOCK), ["file$n" for n in 1:files]
@@ -55,7 +63,7 @@ function workloads(files::Int, big::Int)
         ("create empty files", files, Returns(nothing), empties),
         ("write 4 KiB files", files, empties, filled),
         ("stat files", files, filled, dir -> foreach(name -> stat(joinpath(dir, name)), names)),
-        ("list a large directory", 20, filled, dir -> foreach(_ -> readdir(dir), 1:20)),
+        ("list a large directory", 20, filled, dir -> foreach(_ -> listed(dir), 1:20)),
         ("list with types", 5 * files, filled, dir -> foreach(_ -> count(isfile, readdir(dir; join = true)), 1:5)),
         ("read 4 KiB files", files, filled, dir -> foreach(name -> read(joinpath(dir, name)), names)),
         ("open and close", files, filled, dir -> foreach(_ -> close(open(joinpath(dir, "file1"))), 1:files)),

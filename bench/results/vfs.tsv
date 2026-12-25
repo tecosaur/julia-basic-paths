@@ -1,0 +1,34 @@
+filesystem	operation	Paths ns	afero ns	rust-vfs ns
+memory	stat a file	119	65.9	21.4
+memory	stat a missing file	100	39	38.4
+memory	read a 1 KiB file	185	212	168
+memory	list 200 names, sorted	5580	13000	28100
+memory	walk 1000 files, sum sizes	41300	223000	167000
+memory	write a 1 KiB file	198	180	272
+memory	make and remove a directory	260	354	3350
+local	stat a file	223	304	282
+local	stat a missing file	365	465	456
+local	read a 1 KiB file	774	1800	949
+local	list 200 names, sorted	15100	15200	29800
+local	walk 1000 files, sum sizes	223000	485000	701000
+local	write a 1 KiB file	1270	2060	1920
+local	make and remove a directory	1450	1640	1940
+jail over local	stat a file	498	515	388
+jail over local	stat a missing file	457	688	575
+jail over local	read a 1 KiB file	894	2020	1060
+jail over local	list 200 names, sorted	15500	15400	42200
+jail over local	walk 1000 files, sum sizes	235000	683000	1030000
+jail over local	write a 1 KiB file	1390	2280	2850
+jail over local	make and remove a directory	2350	2050	2990
+read-only over memory	stat a file	119	66.6	
+read-only over memory	stat a missing file	100	39.3	
+read-only over memory	read a 1 KiB file	183	212	
+read-only over memory	list 200 names, sorted	5640	13300	
+read-only over memory	walk 1000 files, sum sizes	44400	225000	
+copy-on-write over memory	stat a file	588	106	320
+copy-on-write over memory	stat a missing file	562	77.8	411
+copy-on-write over memory	read a 1 KiB file	916	282	479
+copy-on-write over memory	list 200 names, sorted	10000	13000	48900
+copy-on-write over memory	walk 1000 files, sum sizes	179000	273000	897000
+copy-on-write over memory	write a 1 KiB file	1320	299	1500
+copy-on-write over memory	make and remove a directory	3560	397	2540

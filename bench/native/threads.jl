@@ -10,16 +10,23 @@ include("harness.jl")
 using Paths
 using Paths: LocalFilepath
 
-const PERIOD, ROUNDS = 0.1, 3
+const PERIOD, ROUNDS = 1e8, 3
+const NOTHING = UInt8[]
 
-# How often each of `fs` was called in the period, each on a thread of its own, added up
-function rate(fs::Vector)
+# Each with the floor's function for it, and what Paths and Base do
+const OPERATIONS = ["stat" => (:stat_file, filesize, filesize),
+                    "open and close" => (:open_close, path -> close(handle(path; read = true)), text -> close(open(text))),
+                    "read 200 B" => (:read_file, read, read),
+                    "join, no system call" => (nothing, path -> joinpath(path, PosixPath("sub")), text -> joinpath(text, "sub"))]
+
+# How many millions of times a second `f` is called, by a thread for each of `items`
+function rate(f, items)
     start = Threads.Atomic{Bool}(false)
-    tasks = map(fs) do f
+    tasks = map(items) do item
         Threads.@spawn begin
-            f()
+            f(item)
             while !start[] GC.safepoint() end
-            counted(f)
+            counted(f, item)
         end
     end
     sleep(0.01)
@@ -27,40 +34,34 @@ function rate(fs::Vector)
     sum(fetch, tasks)
 end
 
-function counted(f::F) where {F}
+function counted(f::F, item) where {F}
     times, began = 0, time_ns()
-    while time_ns() - began < PERIOD * 1e9
-        for _ in 1:20 f() end
+    while time_ns() - began < PERIOD
+        for _ in 1:20 f(item) end
         times += 20
     end
-    times / (time_ns() - began) * 1e9
+    1e3 * times / (time_ns() - began)
 end
 
 function (@main)(_)
-    library = last(first(filter(((language, _),) -> language == "floor", built())))
-    most = Threads.nthreads()
-    threads = [filter(<(most), [1, 2, 4, 8, 16, 32]); most]
+    library = Dict(built())["floor"]
+    native(symbol) = (f = dlsym(library, symbol); text -> Native(f, text, "", NOTHING, 0)())
+    threads = [filter(<(Threads.nthreads()), [1, 2, 4, 8, 16, 32]); Threads.nthreads()]
     mktempdir() do root
         # A directory for each, as the kernel itself locks one that is written to
-        texts = map(1:most) do i
-            mkdir(joinpath(root, "d$i"))
-            text = joinpath(root, "d$i", "f")
-            write(text, "x"^200)
-            text
-        end
-        paths = map(text -> parse(LocalFilepath, text), texts)
-        native(symbol) = text -> Native(dlsym(library, symbol), text, "", UInt8[], 0)
-        rows = [("stat", "floor", native(:stat_file), texts), ("stat", "Paths", path -> () -> filesize(path), paths), ("stat", "Base", text -> () -> filesize(text), texts),
-                ("open and close", "floor", native(:open_close), texts), ("open and close", "Paths", path -> () -> close(handle(path; read = true)), paths), ("open and close", "Base", text -> () -> close(open(text)), texts),
-                ("read 200 B", "floor", native(:read_file), texts), ("read 200 B", "Paths", path -> () -> read(path), paths), ("read 200 B", "Base", text -> () -> read(text), texts),
-                ("join, no system call", "Paths", path -> () -> joinpath(path, PosixPath("sub")), paths), ("join, no system call", "Base", text -> () -> joinpath(text, "sub"), texts)]
-        println(rpad("millions a second", 32), join(lpad("$n thread$(if n > 1 "s" else "" end)", 12) for n in threads), lpad("scaling", 10))
-        println('─'^(42 + 12length(threads)))
+        texts = [joinpath(mkdir(joinpath(root, "d$i")), "f") for i in 1:Threads.nthreads()]
+        foreach(text -> write(text, "x"^200), texts)
+        paths = parse.(LocalFilepath, texts)
+        rows = [(name, column, f, items) for (name, (symbol, ours, theirs)) in OPERATIONS
+                for (column, f, items) in (("floor", if !isnothing(symbol) native(symbol) end, texts), ("Paths", ours, paths), ("Base", theirs, texts)) if !isnothing(f)]
         # The rows take turns, so that what slows the machine for a while is not all in one of them
-        rounds = [[rate(map(made, items[1:n])) / 1e6 for n in threads] for (_, _, made, items) in rows, _ in 1:ROUNDS]
-        for (row, (name, column, _, _)) in enumerate(rows)
-            rates = reduce((a, b) -> max.(a, b), rounds[row, :])
-            println(rpad(name, 24), rpad(column, 8), join(lpad(@sprintf("%.2f", value), 12) for value in rates), lpad(@sprintf("%.1f×", last(rates) / first(rates)), 10))
+        rounds = [[rate(f, items[1:n]) for n in threads] for (_, _, f, items) in rows, _ in 1:ROUNDS]
+        println(rpad("millions a second", 32), join(lpad("with $n", 12) for n in threads), lpad("scaling", 10))
+        found = map(rows, eachrow(rounds)) do (name, column, _, _), rates
+            best = reduce((a, b) -> max.(a, b), rates)
+            println(rpad(name, 24), rpad(column, 8), join(lpad(@sprintf("%.2f", value), 12) for value in best), lpad(@sprintf("%.1f×", last(best) / first(best)), 10))
+            [name; column; best]
         end
+        record("threads", ["operation"; "contender"; "M/s with " .* string.(threads)], found)
     end
 end
